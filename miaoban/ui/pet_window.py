@@ -1,0 +1,411 @@
+"""桌寵主視窗：透明、無邊框、永遠在最上層，可以拖曳。
+
+這個檔案只負責「畫面與操作」。貓的狀態由 Pet 決定，貓說的話由 CatAgent 決定。
+- 每秒：呼叫 pet.tick() 更新數值與狀態（不需要 AI）
+- 每 0.3 秒：換下一張影格，走路時順便移動視窗
+- 左鍵點貓：開聊天視窗；右鍵：功能選單；按住拖曳：移動貓
+"""
+import random
+import time
+
+from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtGui import QAction, QGuiApplication
+from PySide6.QtWidgets import (QApplication, QInputDialog, QLabel, QMenu, QVBoxLayout,
+                               QWidget)
+
+from .. import config, fallback_lines, storage
+from .. import pomodoro as pomo
+from .. import state_machine as sm
+from ..agent import CatAgent, ChatResult
+from ..pet import Pet
+from ..rag import NotesRAG
+from ..stats import save_week_chart
+from . import sprites
+from .dialogs import ChatDialog, QuizDialog, StatsDialog, Worker
+
+FRAME_MS = 300            # 動畫換影格的間隔
+WALK_STEP = 6             # 走路時每個影格移動幾個像素
+BUBBLE_SECONDS = 7        # 對話泡泡顯示多久
+ACTION_SECONDS = 5        # AI 指定的動作播放多久
+AUTOSAVE_SECONDS = 60
+
+
+class PetWindow(QWidget):
+    def __init__(self, pet: Pet, agent: CatAgent, rag: NotesRAG):
+        super().__init__()
+        self.pet = pet
+        self.agent = agent
+        self.rag = rag
+        self.rng = random.Random()
+
+        # ---- 視窗設定：無邊框、最上層、不出現在工作列、背景透明 ----
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setFixedSize(260, 300)
+
+        # ---- 畫面元件：上面是對話泡泡，中間是貓，下面是番茄鐘倒數 ----
+        self.bubble = QLabel("")
+        self.bubble.setWordWrap(True)
+        self.bubble.setAlignment(Qt.AlignCenter)
+        self.bubble.setStyleSheet(
+            "background: #fffdf5; color: #3a2e2a; border: 2px solid #c9742f;"
+            "border-radius: 10px; padding: 6px; font-size: 13px;"
+            "font-family: 'Microsoft JhengHei';")
+        self.bubble.hide()
+        self.sprite = QLabel()
+        self.sprite.setFixedSize(sprites.SIZE, sprites.SIZE)
+        self.timer_label = QLabel("")
+        self.timer_label.setAlignment(Qt.AlignCenter)
+        self.timer_label.setStyleSheet(
+            "color: white; background: rgba(58,46,42,180); border-radius: 6px;"
+            "padding: 1px 6px; font-size: 12px;")
+        self.timer_label.hide()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.addStretch(1)                       # 把內容往下推，貓的位置才固定
+        layout.addWidget(self.bubble)
+        layout.addWidget(self.sprite, 0, Qt.AlignHCenter)
+        layout.addWidget(self.timer_label, 0, Qt.AlignHCenter)
+
+        # ---- 動畫 ----
+        self.frames = sprites.build_frames()
+        self.frame_index = 0
+        self.walk_direction = 1
+        self.override_action = ""      # AI 或事件指定的動作，暫時蓋過狀態動畫
+        self.override_until = 0.0
+        self.bubble_until = 0.0
+
+        # ---- 拖曳 ----
+        self._press_pos = None
+        self._dragging = False
+
+        # ---- 其他視窗與背景工作 ----
+        self.chat_dialog = None
+        self._workers = set()          # 保留參考，背景工作才不會被提早回收
+        self._busy = False             # 是否正在等 AI 回覆
+        self.notes_ready = False       # 筆記索引建好、而且有內容時才是 True
+        self._last_tick = time.monotonic()
+        self._since_save = 0.0
+
+        self.logic_timer = QTimer(self)
+        self.logic_timer.timeout.connect(self._on_logic_tick)
+        self.logic_timer.start(1000)
+        self.anim_timer = QTimer(self)
+        self.anim_timer.timeout.connect(self._on_anim_tick)
+        self.anim_timer.start(FRAME_MS)
+
+        self._move_to_corner()
+        self._on_anim_tick()
+        self._run(self._build_index, self._on_index_ready)
+        hello = f"{pet.user_name}，" if pet.user_name else ""
+        self.say(f"{hello}我來陪你讀書了喵！", "purr")
+
+    # ================= 背景工作 =================
+    def _run(self, fn, on_done, *args):
+        worker = Worker(fn, *args)
+        self._workers.add(worker)
+        worker.done.connect(on_done)
+        worker.finished.connect(lambda: self._workers.discard(worker))
+        worker.start()
+
+    def _build_index(self):
+        return self.rag.build_index()
+
+    def _on_index_ready(self, count):
+        self.notes_ready = count is not None and count > 0
+
+    # ================= 每秒的邏輯更新（不需要 AI）=================
+    def _on_logic_tick(self):
+        now = time.monotonic()
+        elapsed = now - self._last_tick
+        self._last_tick = now
+        event = self.pet.tick(elapsed)
+        if event == pomo.EVENT_FOCUS_DONE:
+            self._on_focus_done()
+        elif event == pomo.EVENT_BREAK_DONE:
+            self._say_event("break_done", "休息時間結束了，問使用者要不要再專注一次。")
+
+        self._update_timer_label()
+        if self.bubble.isVisible() and time.monotonic() > self.bubble_until:
+            self.bubble.hide()
+
+        self._since_save += elapsed
+        if self._since_save >= AUTOSAVE_SECONDS:
+            self.save()
+
+    def _update_timer_label(self):
+        phase = self.pet.pomodoro.phase
+        if phase == pomo.PHASE_IDLE:
+            self.timer_label.hide()
+            return
+        minutes, seconds = divmod(self.pet.pomodoro.remaining_seconds(), 60)
+        name = "專注" if phase == pomo.PHASE_FOCUS else "休息"
+        self.timer_label.setText(f"{name} {minutes:02d}:{seconds:02d}")
+        self.timer_label.show()
+
+    # ================= 動畫 =================
+    def current_animation(self) -> str:
+        if self.override_action and time.monotonic() < self.override_until:
+            return self.override_action
+        self.override_action = ""
+        return self.pet.state
+
+    def _on_anim_tick(self):
+        name = self.current_animation()
+        frames = self.frames.get(name, self.frames["idle"])
+        self.frame_index = (self.frame_index + 1) % len(frames)
+        self.sprite.setPixmap(frames[self.frame_index])
+        if name == sm.WALK and not self._dragging:
+            self._walk_step()
+
+    def _screen_rect(self):
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        return screen.availableGeometry()
+
+    def _walk_step(self):
+        """走路：左右移動，碰到螢幕邊緣就回頭。"""
+        area = self._screen_rect()
+        x = self.x() + WALK_STEP * self.walk_direction
+        if x < area.left():
+            x, self.walk_direction = area.left(), 1
+        elif x + self.width() > area.right():
+            x, self.walk_direction = area.right() - self.width(), -1
+        self.move(x, self.y())
+
+    def _move_to_corner(self):
+        area = self._screen_rect()
+        self.move(area.right() - self.width() - 20, area.bottom() - self.height() - 10)
+
+    def _move_to_center(self):
+        area = self._screen_rect()
+        self.move(area.center().x() - self.width() // 2, area.center().y() - self.height() // 2)
+
+    # ================= 說話 =================
+    def say(self, text: str, action: str = ""):
+        """顯示對話泡泡，並可指定一個暫時的動作。"""
+        self.bubble.setText(text)
+        self.bubble.show()
+        self.bubble_until = time.monotonic() + BUBBLE_SECONDS
+        if action in self.frames:
+            self.override_action = action
+            self.override_until = time.monotonic() + ACTION_SECONDS
+
+    def _show_result(self, result: ChatResult):
+        self.say(result.reply, result.action)
+
+    def _say_event(self, event: str, instruction: str):
+        """請 AI 依事件說一句話；AI 忙碌或失敗時用內建台詞。"""
+        if self._busy:
+            line = fallback_lines.pick_event_line(event, self.rng)
+            self.say(line["reply"], line["action"])
+            return
+        self._busy = True
+
+        def done(result):
+            self._busy = False
+            if result is None:
+                line = fallback_lines.pick_event_line(event, self.rng)
+                self.say(line["reply"], line["action"])
+            else:
+                self._show_result(result)
+
+        self._run(self.agent.event_line, done, event, instruction)
+
+    # ================= 番茄鐘 =================
+    def start_pomodoro(self, minutes: int = config.DEFAULT_FOCUS_MINUTES):
+        try:
+            self.pet.pomodoro.start(minutes)
+        except ValueError as error:
+            self.say(str(error))
+            return
+        self._after_pomodoro_started()
+
+    def _after_pomodoro_started(self):
+        self._move_to_corner()
+        line = fallback_lines.pick_event_line("focus_start", self.rng)
+        self.say(line["reply"], line["action"])
+        self._update_timer_label()
+
+    def stop_pomodoro(self):
+        self.pet.pomodoro.stop()
+        self._update_timer_label()
+        self.say("番茄鐘停止了喵。")
+
+    def _on_focus_done(self):
+        """專注時間到：走到畫面中央提醒休息，稍後出一題複習題。"""
+        self._move_to_center()
+        self.save()
+        self._say_event("focus_done", "使用者剛完成一段專注，提醒他休息、喝水，可以稱讚他。")
+        if self.notes_ready:
+            QTimer.singleShot(8000, lambda: self.ask_quiz(silent=True))
+
+    # ================= 聊天 =================
+    def open_chat(self):
+        if self.chat_dialog is None:
+            self.chat_dialog = ChatDialog()
+            self.chat_dialog.message_sent.connect(self._on_user_message)
+        self.chat_dialog.show()
+        self.chat_dialog.raise_()
+        self.chat_dialog.activateWindow()
+        self.chat_dialog.input.setFocus()
+
+    def _on_user_message(self, text: str):
+        if self._busy:
+            self.chat_dialog.add_line("喵伴", "等我一下喵，我還在想上一句。")
+            self.chat_dialog.set_waiting(False)
+            return
+        self._busy = True
+        was_focusing = self.pet.pomodoro.focusing
+        self._run(self.agent.chat, lambda result: self._on_chat_done(result, was_focusing), text)
+
+    def _on_chat_done(self, result, was_focusing: bool):
+        self._busy = False
+        if result is None:   # 程式出了預期外的錯，仍然給一句台詞
+            line = fallback_lines.pick_line(self.pet.state, self.rng)
+            result = ChatResult(line["reply"], line["action"], line["emotion"], used_fallback=True)
+        note = ""
+        if result.sources:
+            note = "出處：" + "；".join(chunk.source for chunk in result.sources)
+        elif result.used_fallback:
+            note = "（內建台詞）"
+        if self.chat_dialog is not None:
+            self.chat_dialog.add_line("喵伴", result.reply, note)
+            self.chat_dialog.set_waiting(False)
+        self._show_result(result)
+        # AI 透過工具啟動了番茄鐘：貓走到角落安靜陪讀
+        if self.pet.pomodoro.focusing and not was_focusing:
+            self._move_to_corner()
+            self._update_timer_label()
+
+    # ================= 複習題 =================
+    def ask_quiz(self, silent: bool = False):
+        """從筆記隨機挑一段請 AI 出題。silent=True 時，出不了題就安靜略過。"""
+        if self._busy:
+            if not silent:
+                self.say("等我一下喵，我還在忙。")
+            return
+        self._busy = True
+        if not silent:
+            self.say("我想一題考你喵……")
+
+        def make():
+            chunk = self.rag.random_chunk(self.rng)
+            if chunk is None:
+                return "no_notes"
+            return self.agent.make_quiz(chunk)
+
+        def done(quiz):
+            self._busy = False
+            if isinstance(quiz, dict):
+                dialog = QuizDialog(quiz)
+                dialog.answered.connect(self._on_quiz_answered)
+                dialog.setAttribute(Qt.WA_DeleteOnClose)
+                self._quiz_dialog = dialog     # 保留參考，視窗才不會消失
+                dialog.show()
+            elif not silent:
+                if quiz == "no_notes":
+                    self.say("notes 資料夾裡還沒有筆記喵。")
+                else:
+                    self.say("我現在想不出題目喵，等等再試。")
+
+        self._run(make, done)
+
+    def _on_quiz_answered(self, correct: bool):
+        if correct:
+            self.say("答對了！你好厲害喵～", "purr")
+        else:
+            self.say("沒關係，再看一次筆記喵。", "idle")
+
+    # ================= 選單上的其他功能 =================
+    def feed(self):
+        self.pet.needs.feed()
+        line = fallback_lines.pick_event_line("feed", self.rng)
+        self.say(line["reply"], line["action"])
+
+    def pet_head(self):
+        self.pet.needs.pet()
+        line = fallback_lines.pick_event_line("pet", self.rng)
+        self.say(line["reply"], line["action"])
+
+    def rebuild_index(self):
+        self.say("我重新讀一次筆記喵……")
+
+        def done(count):
+            self._on_index_ready(count)
+            if count is None:
+                self.say("讀筆記時出錯了喵。")
+            else:
+                self.say(f"讀完了，共 {count} 段筆記喵！")
+
+        self._run(lambda: self.rag.build_index(force=True), done)
+
+    def show_stats(self):
+        path = save_week_chart(self.pet.log, config.DATA_DIR / "week.png")
+        self._stats_dialog = StatsDialog(self.pet.log.summary(7), str(path))
+        self._stats_dialog.show()
+
+    def set_name(self):
+        name, ok = QInputDialog.getText(self, "設定名字", "貓要怎麼叫你？",
+                                        text=self.pet.user_name)
+        if ok:
+            self.pet.user_name = name.strip()[:20]
+            if self.pet.user_name:
+                self.say(f"{self.pet.user_name}，我記住了喵！", "purr")
+
+    def save(self):
+        self._since_save = 0.0
+        storage.save_json(config.SAVE_FILE, self.pet.to_dict())
+
+    def quit(self):
+        self.save()
+        QApplication.quit()
+
+    # ================= 滑鼠操作 =================
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._press_pos = event.globalPosition().toPoint()
+            self._window_start = self.pos()
+            self._dragging = False
+
+    def mouseMoveEvent(self, event):
+        if self._press_pos is None:
+            return
+        delta: QPoint = event.globalPosition().toPoint() - self._press_pos
+        # 移動超過幾個像素才算拖曳，否則當作點擊
+        if self._dragging or delta.manhattanLength() > 4:
+            self._dragging = True
+            self.move(self._window_start + delta)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._press_pos is not None:
+            if not self._dragging:
+                self.open_chat()
+            self._press_pos = None
+            self._dragging = False
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        needs = self.pet.needs
+        status = QAction(f"飽足 {needs.fullness:.0f}　心情 {needs.mood:.0f}　"
+                         f"精力 {needs.energy:.0f}", menu)
+        status.setEnabled(False)
+        menu.addAction(status)
+        menu.addSeparator()
+        menu.addAction("跟貓聊天", self.open_chat)
+        if self.pet.pomodoro.phase == pomo.PHASE_IDLE:
+            menu.addAction("開始番茄鐘（25 分鐘）", lambda: self.start_pomodoro(25))
+            menu.addAction("開始番茄鐘（50 分鐘）", lambda: self.start_pomodoro(50))
+        else:
+            menu.addAction("停止番茄鐘", self.stop_pomodoro)
+        menu.addSeparator()
+        menu.addAction("餵食", self.feed)
+        menu.addAction("摸頭", self.pet_head)
+        menu.addSeparator()
+        menu.addAction("出一題複習題", self.ask_quiz)
+        menu.addAction("重新讀取筆記", self.rebuild_index)
+        menu.addAction("讀書統計", self.show_stats)
+        menu.addAction("設定名字", self.set_name)
+        menu.addSeparator()
+        menu.addAction("結束", self.quit)
+        menu.exec(event.globalPos())

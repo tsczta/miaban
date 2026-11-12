@@ -1,0 +1,7 @@
+# 金鑰與個人資料不上傳
+.env
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/

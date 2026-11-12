@@ -1,0 +1,24 @@
+{
+  "說明": "檢索評估題組（範例）。in_notes：筆記裡有答案的問題，expected_file 是正確出處的檔名，expected_keyword 是正確段落一定會出現的詞。out_of_notes：筆記裡沒有的問題，預期檢索不到。換成自己的筆記後，請自己重寫這份題組。",
+  "in_notes": [
+    {"question": "什麼是詞嵌入？", "expected_file": "第04週_詞嵌入與語言模型.md", "expected_keyword": "詞嵌入"},
+    {"question": "RNN 有什麼缺點？", "expected_file": "第04週_詞嵌入與語言模型.md", "expected_keyword": "缺點"},
+    {"question": "seq2seq 模型由哪兩個部分組成？", "expected_file": "第04週_詞嵌入與語言模型.md", "expected_keyword": "編碼器"},
+    {"question": "注意力機制的作用是什麼？", "expected_file": "第04週_詞嵌入與語言模型.md", "expected_keyword": "注意力機制"},
+    {"question": "語言模型的幻覺是什麼意思？", "expected_file": "第09週_RAG.md", "expected_keyword": "幻覺"},
+    {"question": "RAG 建立索引有哪些步驟？", "expected_file": "第09週_RAG.md", "expected_keyword": "建立索引"},
+    {"question": "筆記切段切太長會怎麼樣？", "expected_file": "第09週_RAG.md", "expected_keyword": "切段"},
+    {"question": "怎麼比較兩個向量有多相似？", "expected_file": "第09週_RAG.md", "expected_keyword": "餘弦相似度"},
+    {"question": "AI Agent 有哪四種設計模式？", "expected_file": "第10週_AI_Agents.md", "expected_keyword": "反思"},
+    {"question": "工具呼叫的流程是什麼？", "expected_file": "第10週_AI_Agents.md", "expected_keyword": "工具呼叫"},
+    {"question": "為什麼不能完全相信模型給的工具參數？", "expected_file": "第10週_AI_Agents.md", "expected_keyword": "不能完全相信"},
+    {"question": "AI Agent 和一般聊天機器人差在哪裡？", "expected_file": "第10週_AI_Agents.md", "expected_keyword": "聊天機器人"}
+  ],
+  "out_of_notes": [
+    "台灣最高的山是哪一座？",
+    "珍珠奶茶怎麼做？",
+    "今年的世界盃足球賽在哪裡舉辦？",
+    "光合作用的化學反應式是什麼？",
+    "如何申請護照？"
+  ]
+}
