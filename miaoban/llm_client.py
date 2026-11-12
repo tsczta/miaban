@@ -32,12 +32,15 @@ class LLMClient:
     def _create(self, **kwargs):
         if self._create_fn is None:
             import aisuite  # 用到時才載入，沒安裝也不影響其他功能
-            client = aisuite.Client()
+            # Gemini 的 v1 版 API 不接受系統提示詞，會回 400 錯誤，所以指定用 v1beta
+            client = aisuite.Client(
+                {"gemini": {"http_options": {"api_version": "v1beta"}}})
             self._create_fn = client.chat.completions.create
         return self._create_fn(**kwargs)
 
     def chat(self, messages: list, tools: Optional[list] = None):
         """送出對話，回傳 AI 的訊息物件（有 content，可能有 tool_calls）。"""
+        errors = []               # 每個模型失敗的原因都記下來，方便找問題
         for model in self.models:
             kwargs = {"model": model, "messages": messages, "temperature": 0.7}
             if tools:
@@ -47,11 +50,12 @@ class LLMClient:
                 response = future.result(timeout=self.timeout)
                 message = response.choices[0].message
             except FutureTimeout:
-                self.last_error = f"{model} 逾時"
+                errors.append(f"{model} 逾時")
                 continue
             except Exception as error:  # 各家服務的錯誤型別都不同，所以全部接住
-                self.last_error = f"{model} 失敗：{type(error).__name__}"
+                errors.append(f"{model} 失敗：{type(error).__name__}")
                 continue
             self.last_model = model
             return message
-        raise LLMUnavailable(self.last_error or "沒有設定任何模型")
+        self.last_error = "；".join(errors) or "沒有設定任何模型"
+        raise LLMUnavailable(self.last_error)
