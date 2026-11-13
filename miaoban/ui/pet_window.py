@@ -17,11 +17,12 @@ from .. import config, fallback_lines, storage
 from .. import pomodoro as pomo
 from .. import state_machine as sm
 from ..agent import CatAgent, ChatResult
+from .. import imagegen
 from ..pet import Pet
 from ..rag import NotesRAG
 from ..stats import save_week_chart
 from . import sprites
-from .dialogs import ChatDialog, QuizDialog, StatsDialog, Worker
+from .dialogs import ChatDialog, ImageDialog, QuizDialog, StatsDialog, Worker
 
 FRAME_MS = 300            # 動畫換影格的間隔
 WALK_STEP = 6             # 走路時每個影格移動幾個像素
@@ -31,11 +32,13 @@ AUTOSAVE_SECONDS = 60
 
 
 class PetWindow(QWidget):
-    def __init__(self, pet: Pet, agent: CatAgent, rag: NotesRAG):
+    def __init__(self, pet: Pet, agent: CatAgent, rag: NotesRAG, painter=None):
         super().__init__()
         self.pet = pet
         self.agent = agent
         self.rag = rag
+        self.painter = painter or imagegen.ImageGenerator()   # 文生圖
+        self._drawing = False     # 正在畫圖時不接受第二張
         self.rng = random.Random()
 
         # ---- 視窗設定：無邊框、最上層、不出現在工作列、背景透明 ----
@@ -345,6 +348,33 @@ class PetWindow(QWidget):
         self._stats_dialog = StatsDialog(self.pet.log.summary(7), str(path))
         self._stats_dialog.show()
 
+    def _say_line(self, event: str):
+        line = fallback_lines.pick_event_line(event, self.rng)
+        self.say(line["reply"], line["action"])
+
+    def draw_illustration(self):
+        """請擴散模型畫一張本週插圖。畫什麼由 imagegen.build_prompt 依貓的狀態決定。"""
+        if not imagegen.is_installed():
+            self._say_line("image_missing")
+            return
+        if self._drawing:
+            self.say("我還在畫喵，再等一下。")
+            return
+        self._drawing = True
+        self._say_line("image_start")
+        week_minutes = sum(self.pet.log.minutes_by_day(7).values())
+
+        def done(result):
+            self._drawing = False
+            if not result:
+                self._say_line("image_failed")
+                return
+            self._say_line("image_done")
+            self._image_dialog = ImageDialog(result)
+            self._image_dialog.show()
+
+        self._run(self.painter.make_illustration, done, self.pet.state, week_minutes)
+
     def set_name(self):
         name, ok = QInputDialog.getText(self, "設定名字", "貓要怎麼叫你？",
                                         text=self.pet.user_name)
@@ -405,6 +435,7 @@ class PetWindow(QWidget):
         menu.addAction("出一題複習題", self.ask_quiz)
         menu.addAction("重新讀取筆記", self.rebuild_index)
         menu.addAction("讀書統計", self.show_stats)
+        menu.addAction("畫一張本週插圖", self.draw_illustration)
         menu.addAction("設定名字", self.set_name)
         menu.addSeparator()
         menu.addAction("結束", self.quit)

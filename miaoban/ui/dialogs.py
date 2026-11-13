@@ -1,4 +1,4 @@
-"""對話框：聊天視窗、複習題視窗、讀書統計視窗，以及在背景執行工作的 Worker。"""
+"""對話框：聊天、複習題、讀書統計、插圖視窗，以及在背景執行工作的 Worker。"""
 import html
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -136,3 +136,26 @@ class StatsDialog(QDialog):
         text = QLabel(summary)
         text.setWordWrap(True)
         layout.addWidget(text)
+
+
+class ImageDialog(QDialog):
+    """顯示文生圖畫出來的插圖，並標明是 AI 生成、用了什麼提示詞。"""
+
+    def __init__(self, result: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("喵伴的本週插圖")
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        layout = QVBoxLayout(self)
+        title = QLabel(result["title"])
+        title.setStyleSheet("font-size: 15px; font-weight: bold;")
+        layout.addWidget(title)
+        picture = QLabel()
+        picture.setPixmap(QPixmap(result["path"]))
+        layout.addWidget(picture)
+        note = QLabel(f"這張圖由 AI（Stable Diffusion）在本機生成。\n"
+                      f"提示詞：{result['prompt']}\n種子：{result['seed']}\n"
+                      f"存檔位置：{result['path']}")
+        note.setWordWrap(True)
+        note.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        note.setStyleSheet("color: gray; font-size: 11px;")
+        layout.addWidget(note)

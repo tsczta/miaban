@@ -17,10 +17,15 @@ CITIES = [
 
 
 def normalize_city(city) -> str:
-    """把「台北市」改成氣象署用的「臺北市」。"""
+    """把「台北市」改成氣象署用的「臺北市」；只說「台北」「花蓮」也補成完整名稱。"""
     if not isinstance(city, str):
         return ""
-    return city.strip().replace("台", "臺")
+    city = city.strip().replace("台", "臺")
+    if city in CITIES:
+        return city
+    # 少了「市」或「縣」：只有剛好對到一個縣市時才補上（新竹、嘉義有市也有縣，不猜）
+    matches = [full for full in CITIES if full[:-1] == city]
+    return matches[0] if len(matches) == 1 else city
 
 
 def parse_forecast(payload: dict, city: str) -> str:

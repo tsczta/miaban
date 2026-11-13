@@ -17,6 +17,7 @@ DATA_DIR = BASE_DIR / "data"          # 存檔、向量資料庫、AI 紀錄（�
 SAVE_FILE = DATA_DIR / "save.json"
 AI_LOG_FILE = DATA_DIR / "ai_log.jsonl"
 CHROMA_DIR = DATA_DIR / "chroma"
+IMAGE_DIR = DATA_DIR / "images"       # 文生圖畫出來的插圖
 NOTES_DIR = BASE_DIR / "notes"        # 使用者把讀書筆記放在這裡
 
 # ---- 需求數值規則（每小時變化量）----
@@ -56,3 +57,10 @@ CHUNK_SIZE = 150                      # 每段筆記最多幾個字（用 script
 CHUNK_OVERLAP = 30
 TOP_K = 3                             # 每次找最相近的幾段
 MIN_RELEVANCE = 0.30                  # 相似度低於這個值就當作「筆記裡找不到」
+
+# ---- 文生圖（選用，要另外安裝 requirements-image.txt）----
+IMAGE_MODEL = "stable-diffusion-v1-5/stable-diffusion-v1-5"
+IMAGE_SIZE = 512                      # 這個模型是用 512×512 的圖訓練的
+IMAGE_STEPS = 25                      # 去雜訊的步數：越多越細緻，也越慢
+IMAGE_GUIDANCE = 7.5                  # 多聽提示詞的話：太低會亂畫，太高顏色會太濃
+IMAGE_MIN_STDDEV = 8.0                # 亮度標準差低於這個值，當作畫壞了（幾乎單一顏色）

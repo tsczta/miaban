@@ -20,6 +20,14 @@ def test_normalize_city():
     assert weather.normalize_city(None) == ""
 
 
+def test_normalize_city_adds_missing_suffix():
+    assert weather.normalize_city("台北") == "臺北市"
+    assert weather.normalize_city("花蓮") == "花蓮縣"
+    # 新竹、嘉義有市也有縣，不能替使用者猜
+    assert weather.normalize_city("新竹") == "新竹"
+    assert weather.get_weather("嘉義") == "不支援這個縣市"
+
+
 def test_unknown_city_is_refused():
     assert weather.get_weather("東京") == "不支援這個縣市"
 
