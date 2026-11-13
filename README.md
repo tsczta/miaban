@@ -8,7 +8,7 @@
 
 | 功能 | 說明 | 用到 AI？ |
 | --- | --- | --- |
-| 桌寵本體 | 透明無邊框視窗、永遠在最上層、可拖曳、有動畫 | 否 |
+| 桌寵本體 | 透明無邊框視窗、永遠在最上層、可拖曳；貓是低多邊形 3D 模型，由程式自己算出每個動作的畫面 | 否 |
 | 需求數值與狀態機 | 飽足、心情、精力隨時間變化，決定貓待機、走路、睡覺、討摸或喊餓 | 否 |
 | 番茄鐘 | 專注 25 分鐘（可調 5–60）、休息 5 分鐘，到點貓走到畫面中央提醒 | 台詞用 AI |
 | 存檔與記憶 | 數值、名字、讀書紀錄存在本機 JSON，重開後補算關閉期間的變化 | 否 |
@@ -99,7 +99,10 @@ miaoban/
   agent.py              AI 大腦：組提示詞、工具呼叫、驗證、備援
   imagegen.py           文生圖：組提示詞、呼叫 Diffusers、檢查圖片
   ui/
-    sprites.py          用程式畫出貓咪各動作的影格
+    mesh3d.py           3D 繪圖：旋轉、明暗、遮擋，把三角形算成一張圖（只用 numpy）
+    cat3d.py            3D 貓：讀模型檔，組出每個動作的姿勢
+    cat_model.npz       貓的模型檔（由 scripts/build_cat_model.py 產生）
+    sprites.py          把 3D 畫面交給 Qt，加上影子、愛心等小圖案，並做快取
     pet_window.py       桌寵主視窗
     dialogs.py          聊天、複習題、統計、插圖視窗
 tests/                  pytest 測試
@@ -107,8 +110,43 @@ scripts/
   eval_retrieval.py     計算筆記檢索的命中率與拒答率
   ai_pass_rate.py       統計 AI 回應的合格率
   preview_sprites.py    把貓咪所有影格排成一張圖
+  build_cat_model.py    產生貓的模型檔（修改造型時才需要）
 notes/                  讀書筆記（範例）
 data/                   存檔、向量資料庫、AI 紀錄（不上傳）
+```
+
+## 3D 貓是怎麼畫出來的
+
+貓沒有使用任何外部圖檔或 3D 引擎，分成兩個階段：
+
+**1. 建模（事先做好，結果存成 `cat_model.npz`）**——`scripts/build_cat_model.py`
+
+1. 用「距離函數」描述形狀：整隻貓由圓球、膠囊組成，用平滑聯集融在一起，所以腿和身體之間沒有接縫。
+2. 把空間切成小格子，用 marching cubes（scikit-image）找出表面，得到幾萬個小三角形。
+3. 用網格簡化（fast-simplification）合併成幾百個大三角形，就是低多邊形的樣子。
+
+**2. 繪圖（每次啟動時執行）**——`miaoban/ui/mesh3d.py`，只用 numpy
+
+1. 旋轉：頂點座標乘上旋轉矩陣。
+2. 明暗：每個面的法向量和光線方向做內積，越正對光源越亮。
+3. 遮擋：深度緩衝區（z-buffer），每個像素只留下最靠近的面。
+4. 平滑：先畫成 2 倍大再縮小取平均，消除鋸齒。
+
+頭、四條腿是獨立的零件，可以各自轉動，所以轉頭、走路、伸懶腰都是用同一組模型擺出來的。
+算好的影格會快取在 `data/sprite_cache/`，第二次啟動直接讀檔。
+
+修改造型的方法：調整 `scripts/build_cat_model.py` 裡的形狀數字，然後執行
+
+```bash
+pip install -r requirements-model.txt
+```
+
+```bash
+python scripts/build_cat_model.py
+```
+
+```bash
+python scripts/preview_sprites.py
 ```
 
 ## 課程技術對照（生成式 AI 課）
@@ -149,7 +187,7 @@ Python 的檢查（`validator.py`）：
 python -m pytest
 ```
 
-測試不需要網路和金鑰：AI 用「假的 AI」照劇本回話，番茄鐘用假時鐘，RAG 用假的嵌入模型，文生圖用假的畫家。
+測試不需要網路和金鑰：AI 用「假的 AI」照劇本回話，番茄鐘用假時鐘，RAG 用假的嵌入模型，文生圖用假的畫家。3D 繪圖用簡單的正方形檢查旋轉、明暗和遮擋是否正確。
 
 評估真正的檢索品質（會用到真正的嵌入模型）：
 
@@ -173,7 +211,7 @@ python scripts/ai_pass_rate.py
 
 ## 素材與授權
 
-- 貓咪圖片：由 `miaoban/ui/sprites.py` 用程式畫出，沒有使用外部素材（全部影格見 `docs/貓咪外觀預覽.png`，可用 `python scripts/preview_sprites.py` 重新輸出）
+- 貓咪圖片：3D 模型由 `scripts/build_cat_model.py` 用數學函數產生，畫面由 `miaoban/ui/mesh3d.py` 算出，沒有使用外部素材（全部影格見 `docs/貓咪外觀預覽.png`）。造型參考了網路上常見的低多邊形紙模型風格，但形狀是自己用程式定義的，沒有使用他人的模型檔。
 - `notes/` 的三份範例筆記：為了示範而寫的課程重點摘要
 - 本週插圖：由 Stable Diffusion v1.5 生成（模型授權為 CreativeML Open RAIL-M），視窗中會標明是 AI 生成並列出提示詞
 

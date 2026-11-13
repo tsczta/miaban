@@ -156,7 +156,9 @@ class PetWindow(QWidget):
 
     def _on_anim_tick(self):
         name = self.current_animation()
-        frames = self.frames.get(name, self.frames["idle"])
+        # 往左走時用另一組面向左邊的影格
+        shown = "walk_left" if name == sm.WALK and self.walk_direction < 0 else name
+        frames = self.frames.get(shown, self.frames["idle"])
         self.frame_index = (self.frame_index + 1) % len(frames)
         self.sprite.setPixmap(frames[self.frame_index])
         if name == sm.WALK and not self._dragging:

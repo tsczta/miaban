@@ -1,0 +1,4 @@
+# 只有要修改 3D 貓的造型（執行 scripts/build_cat_model.py）時才需要。
+# 平常執行桌寵只讀取已經產生好的 miaoban/ui/cat_model.npz，不需要這些套件。
+scikit-image==0.26.0
+fast-simplification==0.2.0
