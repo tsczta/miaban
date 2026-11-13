@@ -99,13 +99,14 @@ miaoban/
   agent.py              AI 大腦：組提示詞、工具呼叫、驗證、備援
   imagegen.py           文生圖：組提示詞、呼叫 Diffusers、檢查圖片
   ui/
-    sprites.py          用程式畫出像素貓
+    sprites.py          用程式畫出貓咪各動作的影格
     pet_window.py       桌寵主視窗
     dialogs.py          聊天、複習題、統計、插圖視窗
 tests/                  pytest 測試
 scripts/
   eval_retrieval.py     計算筆記檢索的命中率與拒答率
   ai_pass_rate.py       統計 AI 回應的合格率
+  preview_sprites.py    把貓咪所有影格排成一張圖
 notes/                  讀書筆記（範例）
 data/                   存檔、向量資料庫、AI 紀錄（不上傳）
 ```
@@ -172,7 +173,7 @@ python scripts/ai_pass_rate.py
 
 ## 素材與授權
 
-- 貓咪圖片：由 `miaoban/ui/sprites.py` 用程式畫出，沒有使用外部素材
+- 貓咪圖片：由 `miaoban/ui/sprites.py` 用程式畫出，沒有使用外部素材（全部影格見 `docs/貓咪外觀預覽.png`，可用 `python scripts/preview_sprites.py` 重新輸出）
 - `notes/` 的三份範例筆記：為了示範而寫的課程重點摘要
 - 本週插圖：由 Stable Diffusion v1.5 生成（模型授權為 CreativeML Open RAIL-M），視窗中會標明是 AI 生成並列出提示詞
 
