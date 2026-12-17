@@ -21,7 +21,7 @@ from .. import imagegen
 from ..pet import Pet
 from ..rag import NotesRAG
 from ..stats import save_week_chart
-from . import sprites
+from . import glb_cat, sprites
 from .dialogs import ChatDialog, ImageDialog, QuizDialog, StatsDialog, Worker
 
 FRAME_MS = 300            # 動畫換影格的間隔
@@ -75,6 +75,8 @@ class PetWindow(QWidget):
         self.frames = sprites.build_frames()
         self.frame_index = 0
         self.walk_direction = 1
+        self._shown = "idle"           # 目前播放的是哪一組影格
+        self._transition = []          # 還沒播完的過渡影格
         self.override_action = ""      # AI 或事件指定的動作，暫時蓋過狀態動畫
         self.override_until = 0.0
         self.bubble_until = 0.0
@@ -158,6 +160,15 @@ class PetWindow(QWidget):
         name = self.current_animation()
         # 往左走時用另一組面向左邊的影格
         shown = "walk_left" if name == sm.WALK and self.walk_direction < 0 else name
+        if shown != self._shown:
+            # 換動作了：如果基本姿勢不同（例如坐著 → 走路），先排入過渡影格
+            key = f"{glb_cat.pose_of(self._shown)}>{glb_cat.pose_of(shown)}"
+            self._transition = list(self.frames.get(key, []))
+            self._shown = shown
+            self.frame_index = -1
+        if self._transition:
+            self.sprite.setPixmap(self._transition.pop(0))
+            return
         frames = self.frames.get(shown, self.frames["idle"])
         self.frame_index = (self.frame_index + 1) % len(frames)
         self.sprite.setPixmap(frames[self.frame_index])
@@ -389,8 +400,21 @@ class PetWindow(QWidget):
         self._since_save = 0.0
         storage.save_json(config.SAVE_FILE, self.pet.to_dict())
 
+    def wait_workers(self, timeout_ms: int = 3000):
+        """結束程式前，等還在跑的背景工作做完，避免「QThread 還在執行就被銷毀」。
+
+        不用 terminate()（強制中止可能弄壞資料）；等不到就放棄，由程式結束時清理。
+        """
+        deadline = time.monotonic() + timeout_ms / 1000
+        for worker in list(self._workers):
+            remaining = int((deadline - time.monotonic()) * 1000)
+            if remaining <= 0:
+                break
+            worker.wait(remaining)
+
     def quit(self):
         self.save()
+        self.wait_workers()
         QApplication.quit()
 
     # ================= 滑鼠操作 =================

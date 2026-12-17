@@ -53,106 +53,45 @@ def merge(parts) -> Mesh:
     return Mesh(np.vstack(verts), np.vstack(faces), np.vstack(colors), np.vstack(inner))
 
 
-def _jitter(verts, amount, rng):
-    """把頂點隨機挪一點點，表面才會有不規則的切面感。"""
-    if amount <= 0:
-        return verts
-    return verts + rng.uniform(-amount, amount, size=verts.shape)
+def lathe(profile, colors, sides=12) -> Mesh:
+    """旋轉體：把一條剖面線繞著 y 軸轉一圈，做出碗、杯子這類圓形的東西。
 
+    profile：剖面上的點 [(半徑, 高度), ...]，要沿著材質的外圍「逆時針」走
+             （例如碗：底部由內往外 → 外牆往上 → 碗口 → 內牆往下 → 碗底由外往內）
+    colors：每一段剖面的顏色，比點少一個
+    sides：繞一圈分成幾片，越少越有低多邊形的感覺
 
-# ---------------- 基本形狀 ----------------
-def blob(center, radii, color, sides=8, stacks=5, jitter=0.0, rng=None) -> Mesh:
-    """橢圓球：像地球儀一樣切成 stacks 層，每層 sides 個點，上下各一個極點。"""
-    center = np.asarray(center, dtype=float)
-    rx, ry, rz = radii
-    verts = [(0.0, ry, 0.0)]                                 # 上極點
-    for k in range(1, stacks):
-        phi = math.pi * k / stacks                           # 從頂端往下的角度
-        for s in range(sides):
-            theta = 2 * math.pi * s / sides
-            verts.append((rx * math.sin(phi) * math.cos(theta), ry * math.cos(phi),
-                          rz * math.sin(phi) * math.sin(theta)))
-    verts.append((0.0, -ry, 0.0))                            # 下極點
-    bottom = len(verts) - 1
-
-    def ring(k, s):                                          # 第 k 層第 s 個點的編號
-        return 1 + (k - 1) * sides + s % sides
-
-    faces = []
-    for s in range(sides):
-        faces.append((0, ring(1, s), ring(1, s + 1)))
-        faces.append((bottom, ring(stacks - 1, s), ring(stacks - 1, s + 1)))
-        for k in range(1, stacks - 1):                       # 中間每個四邊形切成兩個三角形
-            a, b, c, d = ring(k, s), ring(k, s + 1), ring(k + 1, s + 1), ring(k + 1, s)
-            faces.append((a, b, c))
-            faces.append((a, c, d))
-    verts = np.array(verts)
-    if rng is not None:
-        verts = _jitter(verts, jitter, rng)
-    verts = verts + center
-    return Mesh(verts, faces, np.tile(color, (len(faces), 1)), np.tile(center, (len(faces), 1)))
-
-
-def tube(points, radii, color, sides=6, jitter=0.0, rng=None) -> Mesh:
-    """沿著一串點拉出來的管子（身體、腳、尾巴）。
-
-    points：管子中心線經過的點；radii：每個點的粗細，可以是 (寬, 厚) 兩個數字。
+    碗是凹的，用「零件內部的一個點」判斷朝外會出錯，所以直接用剖面算出每個面朝外的方向：
+    剖面往 (dr, dy) 走時，材質在左手邊，朝外的方向就是 (dy, -dr)。
     """
-    points = np.asarray(points, dtype=float)
-    verts, centers = [], []
-    n1 = None
-    for i, point in enumerate(points):
-        before = points[max(i - 1, 0)]
-        after = points[min(i + 1, len(points) - 1)]
-        tangent = after - before
-        tangent = tangent / np.linalg.norm(tangent)          # 管子在這一點的前進方向
-        # 找兩個和前進方向垂直的方向 n1、n2，在它們構成的平面上排一圈點
-        if n1 is None:
-            helper = (np.array([0.0, 0.0, 1.0]) if abs(tangent[1]) > 0.7
-                      else np.array([0.0, 1.0, 0.0]))
-            n1 = np.cross(helper, tangent)
-        else:
-            # 沿用上一圈的 n1，只去掉它在新方向上的分量，這樣每一圈的起點才會對齊、管子不會扭轉
-            n1 = n1 - np.dot(n1, tangent) * tangent
-        n1 = n1 / np.linalg.norm(n1)
-        n2 = np.cross(tangent, n1)
-        r1, r2 = radii[i] if isinstance(radii[i], (tuple, list)) else (radii[i], radii[i])
-        for s in range(sides):
-            angle = 2 * math.pi * s / sides
-            verts.append(point + r1 * math.cos(angle) * n1 + r2 * math.sin(angle) * n2)
-        centers.append(point)
-    verts = np.array(verts)
-    if rng is not None:
-        verts = _jitter(verts, jitter, rng)
-    start_cap, end_cap = len(verts), len(verts) + 1          # 兩端各補一個中心點來封口
-    verts = np.vstack([verts, points[0], points[-1]])
-
-    faces, inner = [], []
-    last = len(points) - 1
-    for s in range(sides):
-        t = (s + 1) % sides
-        faces.append((start_cap, s, t))
-        inner.append(points[min(1, last)])
-        faces.append((end_cap, last * sides + s, last * sides + t))
-        inner.append(points[max(last - 1, 0)])
-        for i in range(last):
-            a, b = i * sides + s, i * sides + t
-            c, d = (i + 1) * sides + t, (i + 1) * sides + s
-            middle = (points[i] + points[i + 1]) / 2
-            faces.extend([(a, b, c), (a, c, d)])
-            inner.extend([middle, middle])
-    return Mesh(verts, faces, np.tile(color, (len(faces), 1)), inner)
-
-
-def pyramid(base, apex, color) -> Mesh:
-    """角錐（耳朵）：底部幾個點加一個尖端。"""
-    base = np.asarray(base, dtype=float)
-    verts = np.vstack([base, np.asarray(apex, dtype=float)])
-    top = len(base)
-    faces = [(i, (i + 1) % top, top) for i in range(top)]
-    faces += [(0, i, i + 1) for i in range(1, top - 1)]       # 底面
-    center = (base.mean(axis=0) * 3 + verts[top]) / 4
-    return Mesh(verts, faces, np.tile(color, (len(faces), 1)), np.tile(center, (len(faces), 1)))
+    profile = np.asarray(profile, dtype=float)
+    angles = np.radians(np.arange(sides) * 360 / sides)
+    verts, faces, face_colors, normals = [], [], [], []
+    for (r, y) in profile:
+        for angle in angles:
+            verts.append((r * math.cos(angle), y, r * math.sin(angle)))
+    for segment in range(len(profile) - 1):
+        (r0, y0), (r1, y1) = profile[segment], profile[segment + 1]
+        normal_r, normal_y = y1 - y0, -(r1 - r0)
+        for side in range(sides):
+            middle = angles[side] + math.pi / sides          # 這一片中間的角度
+            normal = (normal_r * math.cos(middle), normal_y, normal_r * math.sin(middle))
+            a, b = segment * sides + side, segment * sides + (side + 1) % sides
+            c, d = a + sides, b + sides                      # 下一圈對應的兩個點
+            for triangle in ((a, b, d), (a, d, c)):
+                # 半徑是 0 的那一圈全部擠在中心，會多出面積是 0 的三角形，不要
+                corners = np.array([verts[i] for i in triangle])
+                if np.linalg.norm(np.cross(corners[1] - corners[0], corners[2] - corners[0])) < 1e-9:
+                    continue
+                faces.append(triangle)
+                face_colors.append(colors[segment])
+                normals.append(normal)
+    verts, faces = np.array(verts), np.array(faces)
+    normals = np.array(normals)
+    normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+    # 內部參考點：從面的中心往「朝外的反方向」退一小步
+    inner = verts[faces].mean(axis=1) - normals * 1e-3
+    return Mesh(verts, faces, face_colors, inner)
 
 
 # ---------------- 旋轉 ----------------
@@ -193,18 +132,16 @@ def face_normals(verts, faces, inner):
     return normals
 
 
-def shade(colors, normals, grain=None):
-    """依面的朝向決定顏色深淺。grain：每個面再加一點隨機深淺，像紙的質感。"""
+def shade(colors, normals):
+    """依面的朝向決定顏色深淺。"""
     facing = np.clip(normals @ LIGHT, 0, 1)                   # 內積：1 正對光源，0 背光
     brightness = AMBIENT + DIFFUSE * facing
-    if grain is not None:
-        brightness = brightness * grain
     return np.clip(colors * brightness[:, None], 0, 255)
 
 
 # ---------------- 畫成圖片 ----------------
 def render(mesh: Mesh, size: int, scale: float, center=(0.0, 1.3), yaw=0.0, tilt=12.0,
-           supersample=2, grain=None):
+           supersample=2):
     """把模型畫成 size×size 的 RGBA 圖（numpy 陣列，數值 0–255）。
 
     scale：模型的 1 個單位等於幾個像素；center：模型的哪個 (x, y) 位置放在圖的正中央；
@@ -213,7 +150,7 @@ def render(mesh: Mesh, size: int, scale: float, center=(0.0, 1.3), yaw=0.0, tilt
     rotation = rotate_x(tilt) @ rotate_y(yaw)
     verts = mesh.verts @ rotation.T
     inner = mesh.inner @ rotation.T
-    colors = shade(mesh.colors, face_normals(verts, mesh.faces, inner), grain)
+    colors = shade(mesh.colors, face_normals(verts, mesh.faces, inner))
 
     big = size * supersample
     pixels_per_unit = scale * supersample

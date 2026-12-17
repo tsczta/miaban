@@ -38,9 +38,11 @@ def test_rotation_keeps_lengths():
 
 # ---- 法向量與明暗 ----
 def test_normals_point_away_from_inside():
-    ball = mesh3d.blob((0, 0, 0), (1, 1, 1), RED)
-    normals = mesh3d.face_normals(ball.verts, ball.faces, ball.inner)
-    centers = ball.verts[ball.faces].mean(axis=1)
+    # 四面體，內部參考點在中心：不管頂點怎麼排，法向量都要朝外
+    verts = np.array([(1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1)], dtype=float)
+    faces = np.array([(0, 1, 2), (0, 3, 1), (0, 2, 3), (1, 2, 3)])
+    normals = mesh3d.face_normals(verts, faces, np.zeros((4, 3)))
+    centers = verts[faces].mean(axis=1)
     assert np.all(np.sum(normals * centers, axis=1) > 0)        # 每個面都朝外
     assert np.linalg.norm(normals, axis=1) == pytest.approx(1.0)
 
@@ -54,8 +56,7 @@ def test_face_toward_light_is_brighter():
 
 
 def test_shade_never_exceeds_255():
-    result = mesh3d.shade(np.array([[255.0, 255.0, 255.0]]), np.array([mesh3d.LIGHT]),
-                          grain=np.array([1.5]))
+    result = mesh3d.shade(np.array([[255.0, 255.0, 255.0]]), np.array([mesh3d.LIGHT]))
     assert result.max() <= 255
 
 
@@ -100,29 +101,42 @@ def test_shape_outside_view_is_skipped():
     assert draw(far_away)[:, :, 3].max() == 0
 
 
-# ---- 基本形狀 ----
-def test_blob_fits_inside_its_radii():
-    ball = mesh3d.blob((1, 2, 3), (0.5, 1.0, 1.5), RED, sides=8, stacks=5)
-    offset = np.abs(ball.verts - np.array([1, 2, 3]))
-    assert np.all(offset <= np.array([0.5, 1.0, 1.5]) + 1e-9)
-    assert len(ball.faces) == 8 * 2 + 8 * 2 * 3               # 上下各 8 片，中間 3 圈各 16 片
-
-
-def test_tube_does_not_twist():
-    # 一條會轉彎的管子：相鄰兩圈的第一個點應該在同一側，距離不會比中心點的距離大太多
-    points = [(0, 0, 0), (0, 1, 0), (0.5, 1.8, 0), (1.5, 2.0, 0)]
-    pipe = mesh3d.tube(points, [0.2] * 4, RED, sides=6)
-    rings = pipe.verts[:24].reshape(4, 6, 3)
-    for i in range(3):
-        gap = np.linalg.norm(rings[i + 1, 0] - rings[i, 0])
-        spine = np.linalg.norm(np.array(points[i + 1]) - np.array(points[i]))
-        assert gap < spine + 0.2
-
-
+# ---- 合併與移動 ----
 def test_merge_shifts_vertex_numbers():
     both = mesh3d.merge([square(0, RED), square(1, BLUE)])
     assert len(both.verts) == 8 and len(both.faces) == 4
     assert both.faces[2].min() >= 4                            # 第二個零件用的是後面那四個頂點
+
+
+# ---- 旋轉體 ----
+# 一個簡單的碗：碗底 → 外牆 → 碗口 → 內牆 → 碗裡的底
+BOWL = [(0, 0), (1, 0), (1.5, 1), (1.3, 1), (0.8, 0.2), (0, 0.2)]
+
+
+def test_lathe_makes_one_color_per_face_and_no_flat_triangles():
+    bowl = mesh3d.lathe(BOWL, [RED, RED, BLUE, BLUE, BLUE], sides=8)
+    assert len(bowl.verts) == len(BOWL) * 8
+    # 剖面有 5 段：中間 3 段每段 8 片四邊形（16 個三角形）；第一段和最後一段一端在中心，只剩 8 個三角形
+    assert len(bowl.faces) == 3 * 16 + 2 * 8
+    assert len(bowl.colors) == len(bowl.faces)
+    a, b, c = (bowl.verts[bowl.faces[:, i]] for i in range(3))
+    assert np.linalg.norm(np.cross(b - a, c - a), axis=1).min() > 1e-9
+
+
+def test_lathe_normals_follow_the_profile():
+    # 每一段剖面塗不同的顏色，就能用顏色找出每個面屬於哪一段
+    parts = ["bottom", "outer_wall", "rim", "inner_wall", "floor"]
+    bowl = mesh3d.lathe(BOWL, [(index, 0, 0) for index in range(5)], sides=8)
+    segment = np.array(parts)[bowl.colors[:, 0].astype(int)]
+    normals = mesh3d.face_normals(bowl.verts, bowl.faces, bowl.inner)
+    centers = bowl.verts[bowl.faces].mean(axis=1)
+    # 法向量在水平方向上，是不是指向遠離中心軸的方向
+    outward = (centers[:, 0] * normals[:, 0] + centers[:, 2] * normals[:, 2]) / np.hypot(centers[:, 0], centers[:, 2])
+    assert (normals[segment == "bottom", 1] < -0.99).all()         # 碗底朝下
+    assert (normals[segment == "rim", 1] > 0.99).all()             # 碗口朝上
+    assert (normals[segment == "floor", 1] > 0.99).all()           # 碗裡的底朝上（凹進去的地方也對）
+    assert (outward[segment == "outer_wall"] > 0.5).all()          # 外牆朝外
+    assert (outward[segment == "inner_wall"] < -0.5).all()         # 內牆朝向碗的中心
 
 
 def test_moved_does_not_change_original():
