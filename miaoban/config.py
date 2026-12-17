@@ -43,7 +43,7 @@ MIN_FOCUS_MINUTES = 5
 MAX_FOCUS_MINUTES = 60
 
 # ---- AI ----
-DEFAULT_MODELS = "gemini:gemini-2.5-flash,groq:llama-3.3-70b-versatile,ollama:llama3.2"
+DEFAULT_MODELS = "gemini:gemini-2.5-flash,groq:openai/gpt-oss-120b,ollama:llama3.2"
 MODELS = [m.strip() for m in os.getenv("MIAOBAN_MODELS", DEFAULT_MODELS).split(",") if m.strip()]
 LLM_TIMEOUT_SECONDS = 10
 MAX_TOOL_ROUNDS = 3                   # 一次對話最多呼叫幾輪工具

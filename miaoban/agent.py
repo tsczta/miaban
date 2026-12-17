@@ -73,6 +73,7 @@ class CatAgent:
         found: dict[int, Chunk] = {}    # 這次對話檢索到的筆記段落
         searched_notes = False
         tools_used: list[str] = []
+        done_calls: dict[tuple, str] = {}   # 這次對話已執行過的（工具, 參數）→ 結果
         tool_rounds = 0
         retried = False
         outcome = "fallback"
@@ -87,16 +88,31 @@ class CatAgent:
 
                 if tool_calls and offer_tools:
                     tool_rounds += 1
-                    messages.append(self._assistant_message(message, tool_calls))
+                    names, results = [], []
                     for call in tool_calls:
+                        key = (call.function.name, call.function.arguments or "")
+                        if key in done_calls:
+                            # 同樣的工具、同樣的參數已經做過（例如重複開番茄鐘），不再執行一次
+                            names.append(call.function.name)
+                            results.append(f"【{call.function.name}】剛剛已經做過了，結果同上：{done_calls[key]}")
+                            continue
                         output, chunks = self._run_tool(call)
+                        done_calls[key] = output
                         if call.function.name == "search_notes":
                             searched_notes = True
                         for chunk in chunks:
                             found[chunk.id] = chunk
                         tools_used.append(call.function.name)
-                        messages.append({"role": "tool", "tool_call_id": call.id,
-                                         "content": output})
+                        names.append(call.function.name)
+                        results.append(f"【{call.function.name}】{output}")
+                    # 工具結果用一般文字交回給 AI，不送回「工具呼叫」格式的訊息。
+                    # 原因：Gemini 要求送回工具呼叫時附上它的「思考簽章」，
+                    # 但 aisuite 會把簽章丟掉，送回去就會被拒絕。用文字交回各家模型都能用。
+                    messages.append({"role": "assistant",
+                                     "content": f"（我呼叫了工具：{'、'.join(names)}）"})
+                    messages.append({"role": "user",
+                                     "content": "工具回傳的結果如下。請根據結果直接回覆 JSON，不要再呼叫同一個工具：\n"
+                                                + "\n".join(results)})
                     continue
 
                 # AI 給了最後的回覆，檢查格式
@@ -134,18 +150,6 @@ class CatAgent:
         self._remember(user_text, result.reply)
         self._log("chat", outcome, tools_used)
         return result
-
-    def _assistant_message(self, message, tool_calls) -> dict:
-        """把 AI「要呼叫工具」的訊息轉成字典，放回對話紀錄。"""
-        return {
-            "role": "assistant",
-            "content": message.content or "",
-            "tool_calls": [
-                {"id": c.id, "type": "function",
-                 "function": {"name": c.function.name, "arguments": c.function.arguments}}
-                for c in tool_calls
-            ],
-        }
 
     def _run_tool(self, call):
         """檢查並執行一個工具呼叫。不合法時把原因回傳給 AI，不執行。"""

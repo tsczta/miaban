@@ -1,7 +1,7 @@
 """呼叫大型語言模型（第 7 週，用 AISuite 的統一介面）。
 
 AISuite 讓不同 AI 服務用同一種寫法呼叫，模型名稱寫成「服務:模型」，
-例如 gemini:gemini-2.5-flash、groq:llama-3.3-70b-versatile、ollama:llama3.2。
+例如 gemini:gemini-2.5-flash、groq:openai/gpt-oss-120b、ollama:llama3.2。
 這裡多做兩件事：
 1. 逾時：超過 LLM_TIMEOUT_SECONDS 秒沒回應就放棄
    每次請求都開一條新的背景執行緒去送。逾時後那條執行緒可能還卡在網路上，

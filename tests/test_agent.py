@@ -111,7 +111,22 @@ def test_tool_call_starts_pomodoro():
     assert result.tools_used == ["start_pomodoro"]
     # 工具結果有回傳給 AI
     tool_message = llm.calls[1][0][-1]
-    assert tool_message["role"] == "tool" and "已開始 40 分鐘" in tool_message["content"]
+    assert tool_message["role"] == "user" and "已開始 40 分鐘" in tool_message["content"]
+    # 不送回「工具呼叫」格式的訊息（Gemini 會要求思考簽章，aisuite 給不出來）
+    assert all("tool_calls" not in m and m["role"] != "tool" for m in llm.calls[1][0])
+
+
+def test_repeated_tool_call_runs_only_once():
+    # 有些模型會把同一個工具呼叫兩次；第二次不能再開一次番茄鐘
+    agent, llm, pet = make_agent([call("start_pomodoro", minutes=25),
+                                  call("start_pomodoro", minutes=25),
+                                  say("開始 25 分鐘喵！")])
+    result = agent.chat("幫我讀 25 分鐘")
+    assert result.tools_used == ["start_pomodoro"]
+    assert pet.pomodoro.remaining_seconds() == 25 * 60
+    second = llm.calls[2][0][-1]["content"]
+    assert "剛剛已經做過了" in second and "已開始 25 分鐘" in second
+    assert result.reply == "開始 25 分鐘喵！"
 
 
 def test_invalid_tool_arguments_are_blocked():
