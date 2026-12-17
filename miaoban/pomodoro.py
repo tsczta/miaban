@@ -40,8 +40,11 @@ class Pomodoro:
             raise ValueError("已經在專注中了")
         self.focus_minutes = focus_minutes
         self.break_minutes = break_minutes
-        self.phase = PHASE_FOCUS
+        # 先設定結束時間，最後才切換成專注中。AI 用工具開番茄鐘時，這裡是在背景執行緒執行，
+        # 主執行緒每秒都會呼叫 update()；如果先切換階段，update() 可能剛好看到
+        # 「專注中、但結束時間還是舊的」，就會以為時間已經到了。
         self._phase_end = self._now() + focus_minutes * 60
+        self.phase = PHASE_FOCUS
 
     def stop(self) -> None:
         """中途放棄，不算完成。"""

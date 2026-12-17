@@ -63,6 +63,22 @@ def test_cannot_start_twice():
         timer.start(30)
 
 
+def test_update_during_start_does_not_finish_at_once():
+    # 模擬兩條執行緒交錯：start() 讀時鐘的那一刻，另一條執行緒剛好呼叫 update()
+    events = []
+
+    class InterruptingClock(FakeClock):
+        def __call__(self):
+            if not events:                   # 第一次讀時鐘就是在 start() 裡面
+                events.append(timer.update())
+            return self.now
+
+    timer = pomo.Pomodoro(InterruptingClock())
+    timer.start(25)
+    assert events == [None]                  # 交錯的那次 update() 沒有觸發「專注結束」
+    assert timer.focusing and timer.remaining_seconds() == 25 * 60
+
+
 def test_stop_does_not_fire_event():
     clock = FakeClock()
     timer = pomo.Pomodoro(clock)

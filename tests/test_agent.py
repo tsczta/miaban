@@ -248,6 +248,25 @@ def test_client_times_out():
         client.chat([{"role": "user", "content": "hi"}])
 
 
+def test_backup_model_still_works_after_others_hang():
+    # 前兩個模型卡住不回應（逾時後執行緒還卡著），第三個模型仍然要能馬上用，而且連續兩次都可以
+    import threading
+    release = threading.Event()
+
+    def create(model, **kwargs):
+        if model != "c:ok":
+            release.wait(5)                       # 模擬卡在網路上
+        return fake_response("ok")
+
+    client = LLMClient(models=["a:hang", "b:hang", "c:ok"], timeout=0.2, create_fn=create)
+    try:
+        for _ in range(2):
+            assert client.chat([{"role": "user", "content": "hi"}]).content == "ok"
+            assert client.last_model == "c:ok"
+    finally:
+        release.set()                             # 讓卡住的執行緒結束
+
+
 def test_client_with_no_models_raises():
     with pytest.raises(LLMUnavailable):
         LLMClient(models=[], create_fn=lambda **k: None).chat([])
