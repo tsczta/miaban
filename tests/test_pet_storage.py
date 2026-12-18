@@ -54,6 +54,7 @@ def test_save_and_reload_applies_offline_time(tmp_path):
     reloaded = make_pet(clock)
     reloaded.load_dict(storage.load_json(path))
     assert reloaded.user_name == "小明"
+    assert reloaded.sound_on is True
     assert reloaded.needs.fullness == 50 - 2 * 8
     assert reloaded.log.records == pet.log.records
 
@@ -71,8 +72,9 @@ def test_missing_or_broken_save_file_gives_defaults(tmp_path):
 def test_load_dict_survives_garbage():
     pet = make_pet()
     pet.load_dict({"needs": "壞掉", "user_name": 123, "records": [{"x": 1}, "abc"],
-                   "closed_at": "昨天"})
+                   "closed_at": "昨天", "sound_on": "關"})
     assert pet.user_name == ""
+    assert pet.sound_on is True                    # 看不懂的設定就用預設（開）
     assert pet.log.records == []
     assert 0 <= pet.needs.fullness <= 100
 
@@ -92,3 +94,11 @@ def test_week_chart_is_saved(tmp_path):
     log.add(25, datetime(2026, 11, 12, 9, 0))
     path = save_week_chart(log, tmp_path / "week.png", today=date(2026, 11, 12))
     assert path.exists() and path.stat().st_size > 0
+
+
+def test_sound_setting_is_saved(tmp_path):
+    pet = make_pet()
+    pet.sound_on = False
+    reloaded = make_pet()
+    reloaded.load_dict(pet.to_dict())
+    assert reloaded.sound_on is False

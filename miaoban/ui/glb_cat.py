@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import glb_loader, mesh3d, skeleton
+from . import effects3d, glb_loader, mesh3d, skeleton
 from .mesh3d import Mesh
 
 GLB_FILE = Path(__file__).resolve().parent.parent.parent / "assets" / "cat.glb"
@@ -268,15 +268,19 @@ SIT_FRONT = (10, 0, 0, -10)      # 坐著時前腿稍微往後收，靠近後腳
 SIT_CURL = 14
 SPINE = ("spine1", "spine2", "spine3")
 SIT_TAIL = -45                   # 坐著時尾巴每一節沿著地面往旁邊繞幾度（繞到看得見的那一側）
-# 趴著睡：身體放平貼地，前腿往前平放，後腿收在身體下面
-# （大腿朝下、小腿往後貼地、腳掌往前平放；角度是搜尋「後腳剛好貼地、腳掌最平」找出來的）
+# 趴著睡：身體放平貼地，前腿往前平放，後腿折起來收在屁股下面
+# （大腿往前斜、膝蓋往後折、腳掌往前收在身體下方。角度是搜尋「肚子貼地、腳掌貼地、
+#   腳尖朝前、腳不能伸出屁股後面」找出來的；伸出去的話看起來像在往後蹬）
 LIE_FRONT = (-75, 0, 0, 68)
-LIE_HIND = (0, 60, -60, 0)
+LIE_HIND = (-40, 80, -60, 0)
 SLEEP_TAIL = -40                 # 尾巴沿著地面繞到身體另一側
+# 討摸時右前腳的角度（上臂、手肘、手腕、腳掌）：上臂往前抬，手肘往上折，
+# 前腳舉在臉旁邊像招手。兩個影格換著播，前腳就會上下招一招
+BEG_PAWS = [(-60, -90, 40, 0), (-50, -104, 58, 0)]
 
 
-def sitting(eyes="open", head_yaw=0.0, head_pitch=0.0, head_roll=0.0, paw=0.0, tail_side=0.0) -> Mesh:
-    """坐著。paw：右前腳舉起來的角度（討摸用）；tail_side：尾巴多繞幾度。"""
+def sitting(eyes="open", head_yaw=0.0, head_pitch=0.0, head_roll=0.0, paw=None, tail_side=0.0) -> Mesh:
+    """坐著。paw：右前腳舉起來時各關節的角度（討摸用，見 BEG_PAWS）；tail_side：尾巴多繞幾度。"""
     turns = {}
     _legs(turns, "hind_left", SIT_HIND)
     _legs(turns, "hind_right", SIT_HIND)
@@ -291,8 +295,8 @@ def sitting(eyes="open", head_yaw=0.0, head_pitch=0.0, head_roll=0.0, paw=0.0, t
     turns["neck"] = mesh3d.rotate_x(-curl) @ turns["neck"]
     angle = _settle(turns)            # 先用兩隻前腳都著地的姿勢決定身體的傾斜
     _lay_tail(turns, angle, side=SIT_TAIL + tail_side)         # 尾巴平放，繞到身體旁邊
-    if paw:                           # 再把右前腳舉起來：上臂往前抬、手腕往下垂
-        _legs(turns, "front_right", (SIT_FRONT[0] - paw, 0, paw * 0.7, 0))
+    if paw:                           # 最後才把右前腳舉起來，身體的傾斜不受影響
+        _legs(turns, "front_right", paw)
     return _mesh(turns, angle, eyes)
 
 
@@ -340,17 +344,55 @@ BOWL_BLUE, BOWL_CREAM = (124, 192, 232), (250, 238, 220)
 BOWL_COLORS = [BOWL_BLUE, BOWL_BLUE, BOWL_CREAM, BOWL_CREAM, BOWL_CREAM]   # 每一段剖面的顏色
 BOWL_SIDES = 10
 BOWL_SPOT = (-0.3, 0.8)          # 碗放在地上的位置 (x, z)：貓的前方偏右手邊
+# 碗裡的飼料：一小堆，剖面從碗裡的底往上隆起；深淺兩種咖啡色交錯，看起來像一顆一顆
+# （堆得比碗口高一點，從斜上方看才看得到）
+FOOD_PROFILE = [(0.0, 0.065), (0.26, 0.065), (0.33, 0.25), (0.25, 0.33), (0.12, 0.37), (0.0, 0.38)]
+FOOD_COLORS = [(150, 92, 48), (176, 112, 60), (150, 92, 48), (176, 112, 60), (150, 92, 48)]
 
 
-def bowl() -> Mesh:
-    """空的飯碗，放在 BOWL_SPOT。"""
-    return mesh3d.lathe(BOWL_PROFILE, BOWL_COLORS, BOWL_SIDES).moved(offset=(BOWL_SPOT[0], 0, BOWL_SPOT[1]))
+def bowl(food: bool = False, spot=BOWL_SPOT) -> Mesh:
+    """飯碗，放在地上的 spot 位置。food：碗裡有沒有飼料。"""
+    parts = [mesh3d.lathe(BOWL_PROFILE, BOWL_COLORS, BOWL_SIDES)]
+    if food:
+        parts.append(mesh3d.lathe(FOOD_PROFILE, FOOD_COLORS, BOWL_SIDES))
+    return mesh3d.merge(parts).moved(offset=(spot[0], 0, spot[1]))
 
 
-def with_bowl(frame: tuple) -> tuple:
+def with_bowl(frame: tuple, food: bool = False, spot=BOWL_SPOT) -> tuple:
     """在一個影格裡加上飯碗：碗和貓合成同一個模型，一起轉向、一起畫，前後遮擋才會正確。"""
     cat, view = frame
-    return mesh3d.merge([cat, bowl()]), view
+    return mesh3d.merge([cat, bowl(food, spot)]), view
+
+
+# ---------------- 吃飯（餵食時播放）----------------
+# 身體維持坐姿不動，只有頭往下低，看著前腳正前方那碗飼料
+EAT_PITCH = 45
+EAT_CHEW = (0, 8)            # 頭再低一點、再抬回來，像在咀嚼
+EAT_GAP = 0.45               # 碗的中心離前腳最前端多遠（碗口半徑 0.42，不會壓到腳）
+
+
+def eating(chew: float = 0.0) -> Mesh:
+    """吃飯的姿勢：跟坐著一樣，只是頭低下來。chew：頭再多低幾度。"""
+    return sitting(head_pitch=EAT_PITCH + chew)
+
+
+@lru_cache(maxsize=1)
+def eat_spot() -> tuple:
+    """吃飯時碗放在哪裡：左右對齊下巴，前後放在前腳正前方，低頭就看得到碗裡。"""
+    data = model()
+    cat = eating()
+    head = cat.verts[data.rig.weights[:, data.rig.index("head")] > 0.3]
+    chin = head[head[:, 1].argmin()]
+    return float(chin[0]), float(cat.verts[data.front, 2].max()) + EAT_GAP
+
+
+def bowl_spot(action: str):
+    """這個動作的影格裡，碗在地上的位置；沒有碗就回傳 None。"""
+    if action == "hungry":
+        return BOWL_SPOT
+    if action in ("eat", "sit>eat", "eat>sit"):
+        return eat_spot()
+    return None
 
 
 # ---------------- 每個動作的影格 ----------------
@@ -359,13 +401,14 @@ WALK_VIEW = 62          # 走路時轉成接近側面；往左走就用負的
 STRETCH_VIEW = 52
 SLEEP_VIEW = -60        # 從前側方看，看得到臉和身體的長度
 SIT_LOOK = 14           # 坐著時頭轉回來一點，看向使用者
-TRANSITION_STEPS = 2    # 兩個姿勢之間補幾格過渡
+TRANSITION_STEPS = 5    # 換姿勢時（例如坐下 → 走路）中間補幾格過渡
+SMOOTH_STEPS = 2        # 同一個動作的兩個關鍵影格之間再補幾格，動畫才順
 HUNGRY_YAW = -20        # 肚子餓時頭轉向飯碗（負的：轉向貓自己的右手邊）
 HUNGRY_PITCH = 24       # 低頭看碗
 
 # 每個動作屬於哪一種基本姿勢（切換動作時，桌寵視窗用它找過渡影格）
 POSE_OF = {"idle": "sit", "purr": "sit", "beg": "sit", "hungry": "sit",
-           "walk": "walk", "stretch": "walk", "walk_left": "walk_left", "sleep": "sleep"}
+           "walk": "walk", "stretch": "walk", "walk_left": "walk_left", "sleep": "sleep", "eat": "eat"}
 
 
 def pose_of(action: str) -> str:
@@ -393,18 +436,40 @@ def blend(start: Mesh, end: Mesh, amount: float) -> Mesh:
     return Mesh(verts, end.faces, end.colors, skeleton.inner_points(verts, end.faces, HEIGHT * 1e-3))
 
 
+def ease(t: float) -> float:
+    """慢 → 快 → 慢的曲線（0 到 1）。換姿勢時用它，起步和停下來才不會頓一下。"""
+    return 0.5 - 0.5 * np.cos(np.pi * t)
+
+
+def smooth(keys: list, steps: int = SMOOTH_STEPS) -> list:
+    """在每兩個相鄰的關鍵影格之間補上 steps 格中間姿勢。
+    動畫會循環播放，所以最後一格也要補到第一格。"""
+    if len(keys) < 2:
+        return list(keys)
+    result = []
+    for index, (mesh, view) in enumerate(keys):
+        next_mesh, next_view = keys[(index + 1) % len(keys)]
+        result.append((mesh, view))
+        for step in range(1, steps + 1):
+            amount = step / (steps + 1)
+            result.append((blend(mesh, next_mesh, amount), view + (next_view - view) * amount))
+    return result
+
+
 def _transitions(frames: dict) -> dict:
     """基本姿勢兩兩之間的過渡影格，名稱像 "sit>walk"。模型的姿勢和轉向的角度都一起內插。"""
     first = {"sit": frames["idle"][0], "walk": frames["walk"][1],
              "walk_left": frames["walk_left"][1], "sleep": frames["sleep"][0]}
+    pairs = [(old, new) for old in first for new in first if old != new]
+    # 吃飯只會從坐著開始、吃完回到坐著（餵食後接開心的動作），所以只做這兩段
+    first["eat"] = frames["eat"][0]
+    pairs += [("sit", "eat"), ("eat", "sit")]
+    amounts = [ease((step + 1) / (TRANSITION_STEPS + 1)) for step in range(TRANSITION_STEPS)]
     result = {}
-    for old, (old_mesh, old_view) in first.items():
-        for new, (new_mesh, new_view) in first.items():
-            if old == new:
-                continue
-            amounts = [(step + 1) / (TRANSITION_STEPS + 1) for step in range(TRANSITION_STEPS)]
-            result[f"{old}>{new}"] = [(blend(old_mesh, new_mesh, amount),
-                                       old_view + (new_view - old_view) * amount) for amount in amounts]
+    for old, new in pairs:
+        (old_mesh, old_view), (new_mesh, new_view) = first[old], first[new]
+        result[f"{old}>{new}"] = [(blend(old_mesh, new_mesh, amount),
+                                   old_view + (new_view - old_view) * amount) for amount in amounts]
     return result
 
 
@@ -423,11 +488,27 @@ def build_frames() -> dict:
                     (standing(front_reach=56, eyes="closed", head_pitch=-14, tail_wag=-0.08), STRETCH_VIEW)],
         # 開心：瞇眼、歪頭
         "purr": [_sit(eyes="closed", head_roll=9), _sit(eyes="closed", head_roll=-9)],
-        # 討摸：抬頭看著你，舉起一隻前腳
-        "beg": [_sit(head_pitch=-12, head_roll=5, paw=78), _sit(head_pitch=-12, head_roll=-5, paw=90)],
-        # 肚子餓：低頭看前面的空飯碗
-        "hungry": [with_bowl(_sit(head_pitch=HUNGRY_PITCH, head_yaw=HUNGRY_YAW)),
-                   with_bowl(_sit(head_pitch=HUNGRY_PITCH + 6, head_yaw=HUNGRY_YAW, tail_side=3))],
+        # 討摸：抬頭看著你，舉起一隻前腳招手
+        "beg": [_sit(head_pitch=-12, head_roll=5, paw=BEG_PAWS[0]),
+                _sit(head_pitch=-12, head_roll=-5, paw=BEG_PAWS[1])],
+        # 肚子餓：低頭看前面的空飯碗（飯碗等補完中間影格再加，碗不會動）
+        "hungry": [_sit(head_pitch=HUNGRY_PITCH, head_yaw=HUNGRY_YAW),
+                   _sit(head_pitch=HUNGRY_PITCH + 6, head_yaw=HUNGRY_YAW, tail_side=3)],
+        # 吃飯：趴低把臉埋進裝了飼料的碗，頭一低一抬地咀嚼
+        "eat": [(eating(chew), SIT_VIEW) for chew in EAT_CHEW],      # 跟坐著同一個角度，不轉身
     }
-    frames.update(_transitions(frames))
+    transitions = _transitions(frames)                 # 用關鍵影格算，所以要在補中間影格之前
+    # 3D 特效：開心時兩顆愛心、睡覺時 Zzz。加在關鍵影格上，補中間影格時特效也會跟著慢慢飄
+    # （要在算完過渡影格之後才加：過渡影格是貓和貓之間內插，頂點數要一樣）
+    for name, effect in (("purr", effects3d.hearts), ("sleep", effects3d.sleep_z)):
+        frames[name] = [(mesh3d.merge([mesh, effect(index, view)]), view)
+                        for index, (mesh, view) in enumerate(frames[name])]
+    frames = {name: smooth(keys) for name, keys in frames.items()}
+    frames.update(transitions)
+    # 最後才加飯碗：碗不會動，不用補中間影格，而且有碗和沒碗的模型頂點數不同，不能互相內插
+    for name in list(frames):
+        spot = bowl_spot(name)
+        if spot is not None:
+            food = name != "hungry"
+            frames[name] = [with_bowl(frame, food, spot) for frame in frames[name]]
     return frames

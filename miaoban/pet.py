@@ -24,6 +24,7 @@ class Pet:
         self.pomodoro = pomo.Pomodoro(now_fn)
         self.log = StudyLog()
         self.user_name = ""
+        self.sound_on = True          # 要不要播音效（右鍵選單可以切換）
         self._since_state_check = 0.0
 
     def tick(self, seconds: float) -> Optional[str]:
@@ -60,6 +61,7 @@ class Pet:
         return {
             "needs": self.needs.to_dict(),
             "user_name": self.user_name,
+            "sound_on": self.sound_on,
             "records": self.log.to_list(),
             "closed_at": self._now(),
         }
@@ -72,6 +74,8 @@ class Pet:
         self.needs = Needs.from_dict(needs_data if isinstance(needs_data, dict) else {})
         name = data.get("user_name", "")
         self.user_name = name[:20] if isinstance(name, str) else ""
+        sound_on = data.get("sound_on", True)
+        self.sound_on = sound_on if isinstance(sound_on, bool) else True
         records = data.get("records")
         self.log = StudyLog(records if isinstance(records, list) else [])
         closed_at = data.get("closed_at")

@@ -1,10 +1,10 @@
 """對話框：聊天、複習題、讀書統計、插圖視窗，以及在背景執行工作的 Worker。"""
-import html
-
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QTextBrowser, QVBoxLayout)
+from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QScrollArea, QVBoxLayout, QWidget)
+
+from . import theme
 
 
 class Worker(QThread):
@@ -28,31 +28,76 @@ class Worker(QThread):
 
 
 class ChatDialog(QDialog):
-    """跟貓聊天的視窗。使用者送出文字時發出 message_sent 訊號，由主視窗交給 AI。"""
-    message_sent = Signal(str)
+    """跟貓聊天的視窗。使用者送出文字時發出 message_sent 訊號，由主視窗交給 AI。
 
-    def __init__(self, parent=None):
+    畫面像通訊軟體：貓的話在左邊（白色泡泡、前面有貓的頭像），自己的話在右邊（橘色泡泡）。
+    """
+    message_sent = Signal(str)
+    BUBBLE_WIDTH = 250       # 泡泡最寬多少，太長的話會換行
+
+    def __init__(self, parent=None, avatar: QPixmap | None = None):
+        """avatar：貓的大頭貼（sprites.portrait()），會裁成圓形放在標題和每則訊息旁邊。"""
         super().__init__(parent)
         self.setWindowTitle("跟喵伴聊天")
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
-        self.resize(380, 420)
+        self.resize(400, 540)
+        self.setStyleSheet(theme.CHAT_STYLE)
+        self._face = theme.circle_badge(avatar, 30) if avatar is not None else None   # 每則訊息旁的小頭像
+        self._typing = None      # 「喵伴正在想…」那一列
 
-        self.history = QTextBrowser()
-        self.input = QLineEdit()
-        self.input.setPlaceholderText("跟貓說話，例如：幫我讀 30 分鐘、什麼是 RAG？")
+        # ---- 上方：貓的大頭貼和名字 ----
+        header = QFrame(objectName="header")
+        top = QHBoxLayout(header)
+        top.setContentsMargins(14, 10, 14, 10)
+        if avatar is not None:
+            badge = QLabel()
+            badge.setPixmap(theme.circle_badge(avatar, 44))
+            top.addWidget(badge)
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        names.addWidget(QLabel("喵伴", objectName="title"))
+        names.addWidget(QLabel("陪你讀書的貓・問我筆記、天氣或開番茄鐘", objectName="subtitle"))
+        top.addLayout(names, 1)
+
+        # ---- 中間：對話紀錄（可以捲動）----
+        box = QWidget(objectName="messages")
+        self.messages = QVBoxLayout(box)
+        self.messages.setContentsMargins(12, 12, 12, 12)
+        self.messages.setSpacing(10)
+        self.messages.addStretch(1)      # 訊息都插在這個彈簧前面，所以會從上往下排
+        self.scroll = QScrollArea()
+        self.scroll.setWidget(box)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # 內容變高（加了新訊息）時自動捲到最下面
+        self.scroll.verticalScrollBar().rangeChanged.connect(self.scroll_to_bottom)
+
+        # ---- 下方：輸入框、送出按鈕、隱私提醒 ----
+        self.input = QLineEdit(objectName="input")
+        self.input.setPlaceholderText("例如：幫我讀 30 分鐘、什麼是 RAG？")
         self.input.setMaxLength(300)
-        self.send_button = QPushButton("送出")
-        notice = QLabel("提醒：你輸入的話和檢索到的少量筆記段落會傳送給 AI 服務，請不要輸入個人資料。")
-        notice.setWordWrap(True)
-        notice.setStyleSheet("color: gray; font-size: 11px;")
-
-        row = QHBoxLayout()
-        row.addWidget(self.input)
+        self.send_button = QPushButton("送出", objectName="send")
+        self.send_button.setCursor(Qt.PointingHandCursor)
+        bar = QFrame(objectName="inputBar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(12, 4, 4, 4)
+        row.addWidget(self.input, 1)
         row.addWidget(self.send_button)
+        notice = QLabel("提醒：你輸入的話和檢索到的少量筆記段落會傳送給 AI 服務，請不要輸入個人資料。",
+                        objectName="notice")
+        notice.setWordWrap(True)
+
+        bottom = QVBoxLayout()
+        bottom.setContentsMargins(12, 6, 12, 10)
+        bottom.setSpacing(6)
+        bottom.addWidget(bar)
+        bottom.addWidget(notice)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.history)
-        layout.addLayout(row)
-        layout.addWidget(notice)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(header)
+        layout.addWidget(self.scroll, 1)
+        layout.addLayout(bottom)
 
         self.send_button.clicked.connect(self._send)
         self.input.returnPressed.connect(self._send)
@@ -67,19 +112,81 @@ class ChatDialog(QDialog):
         self.message_sent.emit(text)
 
     def set_waiting(self, waiting: bool):
-        """等 AI 回覆時先鎖住輸入，避免同時送出兩個問題。"""
+        """等 AI 回覆時先鎖住輸入，避免同時送出兩個問題，並顯示「喵伴正在想…」。"""
         self.input.setEnabled(not waiting)
         self.send_button.setEnabled(not waiting)
-        self.send_button.setText("思考中…" if waiting else "送出")
-        if not waiting:
+        self.send_button.setText("…" if waiting else "送出")
+        if waiting and self._typing is None:
+            self._typing = self._cat_row(QLabel("喵伴正在想…", objectName="typing"))
+        elif not waiting:
+            if self._typing is not None:         # 拿掉「正在想…」
+                self.messages.removeWidget(self._typing)
+                self._typing.setParent(None)
+                self._typing.deleteLater()
+                self._typing = None
             self.input.setFocus()
 
     def add_line(self, speaker: str, text: str, note: str = ""):
-        # html.escape：把 < > 等符號轉掉，文字才不會被當成 HTML 標籤
-        line = f"<b>{html.escape(speaker)}：</b>{html.escape(text)}"
+        """加一則訊息。speaker 是「你」就放右邊，其他（喵伴）放左邊；note 是灰色小字（例如出處）。"""
+        bubble = self._text_label(text, "userBubble" if speaker == "你" else "catBubble")
+        if speaker == "你":
+            row = QHBoxLayout()
+            row.addStretch(1)
+            row.addWidget(bubble)
+            self._insert(row)
+            return
+        column = QVBoxLayout()
+        column.setSpacing(3)
+        column.addWidget(bubble)
         if note:
-            line += f"<br><span style='color:gray;font-size:11px'>{html.escape(note)}</span>"
-        self.history.append(line)
+            column.addWidget(self._text_label(note, "note"))
+        self._cat_row(column)
+        if self._typing is not None:             # 「正在想…」永遠留在最下面
+            self.messages.removeWidget(self._typing)
+            self.messages.insertWidget(self.messages.count() - 1, self._typing)
+
+    def _text_label(self, text: str, name: str) -> QLabel:
+        """會自動換行的文字。寬度依文字長度決定：短的話剛好包住文字，長的話最寬 BUBBLE_WIDTH。"""
+        label = QLabel(text, self, objectName=name)   # 先掛在視窗底下，才會套到視窗的樣式表（字型）
+        label.setTextFormat(Qt.PlainText)        # 只當純文字顯示，輸入 < > 這些符號也不會被當成 HTML
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextSelectableByMouse)   # 可以選取複製
+        label.ensurePolished()                   # 先套用樣式表，量到的字寬才是對的
+        # 自動換行的 QLabel 預設會縮得很窄，所以自己算寬度：文字寬 + 左右留白
+        margins = 30 if name.endswith("Bubble") else 10
+        width = label.fontMetrics().horizontalAdvance(text) + margins
+        label.setFixedWidth(min(width, self.BUBBLE_WIDTH))
+        return label
+
+    def _cat_row(self, content) -> QWidget:
+        """貓說的一列：左邊是小頭像，右邊是內容（泡泡，或泡泡加出處）。"""
+        row_widget = QWidget()
+        row = QHBoxLayout(row_widget)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        if self._face is not None:
+            face = QLabel()
+            face.setPixmap(self._face)
+            face.setAlignment(Qt.AlignTop)
+            row.addWidget(face, 0, Qt.AlignTop)
+        if isinstance(content, QWidget):
+            row.addWidget(content)
+        else:
+            row.addLayout(content)
+        row.addStretch(1)
+        self._insert(row_widget)
+        return row_widget
+
+    def _insert(self, item):
+        index = self.messages.count() - 1        # 插在最後的彈簧前面
+        if isinstance(item, QWidget):
+            self.messages.insertWidget(index, item)
+        else:
+            self.messages.insertLayout(index, item)
+
+    def scroll_to_bottom(self, *args):
+        bar = self.scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
 
 
 class QuizDialog(QDialog):
@@ -92,6 +199,7 @@ class QuizDialog(QDialog):
         self.setWindowTitle("喵伴的複習題")
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.setMinimumWidth(360)
+        self.setStyleSheet(theme.QUIZ_STYLE)
 
         layout = QVBoxLayout(self)
         question = QLabel(quiz["question"])
@@ -102,7 +210,6 @@ class QuizDialog(QDialog):
         self.buttons = []
         for index, option in enumerate(quiz["options"]):
             button = QPushButton(f"{'ABCD'[index]}. {option}")
-            button.setStyleSheet("text-align: left; padding: 6px;")
             # index 用預設參數綁住，每個按鈕才會記得自己是第幾個選項
             button.clicked.connect(lambda _checked=False, i=index: self._choose(i))
             layout.addWidget(button)

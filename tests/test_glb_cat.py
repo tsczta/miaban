@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from miaoban import state_machine, validator
-from miaoban.ui import glb_cat, glb_loader, mesh3d
+from miaoban.ui import effects3d, glb_cat, glb_loader, mesh3d
+from miaoban.ui.mesh3d import Mesh
 
 needs_model = pytest.mark.skipif(not glb_cat.GLB_FILE.exists(), reason="沒有 assets/cat.glb")
 
@@ -193,7 +194,24 @@ def test_leg_swing_moves_that_paw_forward():
 def test_begging_raises_the_right_paw():
     data = glb_cat.model()
     paw = data.rig.weights[:, data.rig.index("front_right_paw")] > 0.9
-    assert glb_cat.sitting(paw=85).verts[paw, 1].mean() > glb_cat.sitting().verts[paw, 1].mean() + 0.2
+    for angles in glb_cat.BEG_PAWS:
+        raised = glb_cat.sitting(paw=angles)
+        # 前腳要真的舉高（舉到身體一半以上的高度），不是往前伸、貼著地面
+        assert raised.verts[paw, 1].mean() > 0.5 * raised.verts[:, 1].max()
+
+
+@needs_model
+def test_sleeping_hind_feet_stay_under_the_body():
+    # 趴睡時後腳要收在身體下面，不能伸出屁股後面（看起來像往後蹬）
+    data = glb_cat.model()
+    names = data.rig.names
+    limbs = [i for i, name in enumerate(names) if name.startswith(("hind_", "front_", "tail"))]
+    body = data.rig.weights[:, limbs].sum(axis=1) < 0.2
+    sleep = glb_cat.sleeping()
+    for side in ("left", "right"):
+        foot = data.rig.weights[:, names.index(f"hind_{side}_foot")] > 0.5
+        assert sleep.verts[foot, 2].mean() > sleep.verts[body, 2].min() + 0.2
+        assert sleep.verts[foot, 1].min() < 0.15                # 腳掌差不多貼地（模型左右不完全對稱）
 
 
 @needs_model
@@ -214,21 +232,24 @@ def test_frames_cover_every_state_action_and_transition():
     frames = glb_cat.build_frames()
     for name in list(state_machine.ALL_STATES) + list(validator.ALLOWED_ACTIONS) + ["walk_left"]:
         assert frames[name], f"{name} 沒有影格"
-    poses = set(glb_cat.POSE_OF.values())
-    for old in poses:
-        for new in poses - {old}:
-            assert len(frames[f"{old}>{new}"]) == glb_cat.TRANSITION_STEPS
-    # 所有影格的貓都用同一組面（肚子餓的影格後面多接了飯碗）；而且都放得進畫面
+    poses = set(glb_cat.POSE_OF.values()) - {"eat"}
+    pairs = [(old, new) for old in poses for new in poses - {old}] + [("sit", "eat"), ("eat", "sit")]
+    for old, new in pairs:
+        assert len(frames[f"{old}>{new}"]) == glb_cat.TRANSITION_STEPS
+    # 所有影格的貓都用同一組面（有飯碗、愛心、Zzz 的影格後面多接了它們）；而且都放得進畫面
     data = glb_cat.model()
     for name, items in frames.items():
         for mesh, view in items:
             cat_faces = mesh.faces[:len(data.faces)]
             assert np.array_equal(cat_faces, data.faces)
-            assert len(mesh.faces) > len(data.faces) if name == "hungry" else len(mesh.faces) == len(data.faces)
-            assert mesh.verts[:, 1].min() > -0.01 and mesh.verts[:, 1].max() < 3.0, name
-            # 轉到這個影格的角度後，左右不能超過畫面的一半（160 像素 ÷ 76 ≈ 2.1 個單位）
-            turned = mesh.verts @ mesh3d.rotate_y(view).T
-            assert np.abs(turned[:, 0]).max() < 2.0, name
+            extra = glb_cat.bowl_spot(name) is not None or name in ("purr", "sleep")   # 飯碗、愛心、Zzz
+            assert len(mesh.faces) > len(data.faces) if extra else len(mesh.faces) == len(data.faces)
+            assert mesh.verts[:, 1].min() > -0.01, name                 # 沒有陷進地面
+            # 轉到這個影格的角度、畫到畫面上之後，上下左右都不能超出圖片
+            # （圖片中心是 VIEW_CENTER = (0.12, 1.66)，半邊寬 80 像素 ÷ 38 ≈ 2.1 個單位）
+            on_screen = mesh.verts @ (mesh3d.rotate_x(effects3d.TILT) @ mesh3d.rotate_y(view)).T
+            assert np.abs(on_screen[:, 0] - 0.12).max() < 2.05, name
+            assert np.abs(on_screen[:, 1] - 1.66).max() < 2.05, name
 
 
 @needs_model
@@ -251,3 +272,50 @@ def test_normals_point_outward():
     up = body & (normals[:, 1] > 0.8)
     down = body & (normals[:, 1] < -0.8)
     assert centers[up, 1].mean() > centers[down, 1].mean() + 0.3
+
+
+def test_smooth_adds_in_between_frames_that_loop_back():
+    # 用兩個點當作兩個「姿勢」：中間要補上平均分布的位置，最後一段要接回第一格
+    def dot(x):
+        return Mesh(np.array([[x, 0.0, 0.0], [x, 1.0, 0.0], [x, 0.0, 1.0]]), np.array([[0, 1, 2]]),
+                    [(0, 0, 0)], np.zeros((1, 3)))
+    frames = glb_cat.smooth([(dot(0.0), 0.0), (dot(3.0), 30.0)], steps=2)
+    assert [round(mesh.verts[0, 0], 6) for mesh, _ in frames] == [0, 1, 2, 3, 2, 1]
+    assert [round(view, 6) for _, view in frames] == [0, 10, 20, 30, 20, 10]
+
+
+def test_ease_starts_and_ends_slowly():
+    assert glb_cat.ease(0) == 0 and glb_cat.ease(1) == 1 and abs(glb_cat.ease(0.5) - 0.5) < 1e-9
+    assert glb_cat.ease(0.1) < 0.1 and glb_cat.ease(0.9) > 0.9
+
+
+def head_mask(data):
+    return data.rig.weights[:, data.rig.index("head")] > 0.3
+
+
+@needs_model
+def test_eating_only_lowers_the_head_over_a_bowl_of_food():
+    data = glb_cat.model()
+    sit, eat = glb_cat.sitting(), glb_cat.eating()
+    # 身體不動：跟頭、脖子完全無關的頂點，位置跟坐著時一樣
+    neck_head = data.rig.weights[:, [data.rig.index("neck"), data.rig.index("head")]].sum(axis=1)
+    assert np.allclose(eat.verts[neck_head == 0], sit.verts[neck_head == 0], atol=1e-6)
+    # 頭比坐著時低
+    head = head_mask(data)
+    assert eat.verts[head, 1].min() < sit.verts[head, 1].min() - 0.05
+    # 碗在前腳前面、不壓到腳，下巴在碗口的範圍裡（往下看就是碗裡）
+    spot = glb_cat.eat_spot()
+    full, empty = glb_cat.bowl(food=True, spot=spot), glb_cat.bowl(spot=spot)
+    assert full.verts[:, 2].min() > eat.verts[data.front, 2].max()
+    chin = eat.verts[head][eat.verts[head, 1].argmin()]
+    assert np.hypot(chin[0] - spot[0], chin[2] - spot[1]) < 0.42
+    assert full.verts[:, 1].max() > empty.verts[:, 1].max()      # 飼料堆得比碗口高，看得到
+
+
+@needs_model
+def test_chewing_moves_the_head():
+    data = glb_cat.model()
+    head = data.rig.weights[:, data.rig.index("head")] > 0.3
+    low, high = (glb_cat.eating(chew) for chew in glb_cat.EAT_CHEW)
+    assert abs(high.verts[head, 1].mean() - low.verts[head, 1].mean()) > 0.02
+

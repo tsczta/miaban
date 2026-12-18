@@ -2,8 +2,9 @@
 
 這個檔案只負責「畫面與操作」。貓的狀態由 Pet 決定，貓說的話由 CatAgent 決定。
 - 每秒：呼叫 pet.tick() 更新數值與狀態（不需要 AI）
-- 每 0.3 秒：換下一張影格，走路時順便移動視窗
+- 每 0.1 秒：換下一張影格，走路時順便移動視窗
 - 左鍵點貓：開聊天視窗；右鍵：功能選單；按住拖曳：移動貓
+- 摸頭、餵食、番茄鐘、答題、收到回覆時播放音效（sounds.py 用 numpy 合成）
 """
 import random
 import time
@@ -21,13 +22,14 @@ from .. import imagegen
 from ..pet import Pet
 from ..rag import NotesRAG
 from ..stats import save_week_chart
-from . import glb_cat, sprites
+from . import glb_cat, sounds, sprites, theme
 from .dialogs import ChatDialog, ImageDialog, QuizDialog, StatsDialog, Worker
 
-FRAME_MS = 300            # 動畫換影格的間隔
-WALK_STEP = 6             # 走路時每個影格移動幾個像素
+FRAME_MS = 100            # 動畫換影格的間隔（每秒 10 格）
+WALK_STEP = 4             # 走路時每個影格移動幾個像素
 BUBBLE_SECONDS = 7        # 對話泡泡顯示多久
 ACTION_SECONDS = 5        # AI 指定的動作播放多久
+EAT_SECONDS = 3           # 餵食後先吃幾秒，再接開心的動作
 AUTOSAVE_SECONDS = 60
 
 
@@ -44,16 +46,10 @@ class PetWindow(QWidget):
         # ---- 視窗設定：無邊框、最上層、不出現在工作列、背景透明 ----
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setFixedSize(260, 300)
+        self.setFixedSize(sprites.SIZE + 100, sprites.SIZE + 140)   # 貓的上方留空間給對話泡泡
 
         # ---- 畫面元件：上面是對話泡泡，中間是貓，下面是番茄鐘倒數 ----
-        self.bubble = QLabel("")
-        self.bubble.setWordWrap(True)
-        self.bubble.setAlignment(Qt.AlignCenter)
-        self.bubble.setStyleSheet(
-            "background: #fffdf5; color: #3a2e2a; border: 2px solid #c9742f;"
-            "border-radius: 10px; padding: 6px; font-size: 13px;"
-            "font-family: 'Microsoft JhengHei';")
+        self.bubble = theme.SpeechBubble()       # 有尖角指向貓的對話泡泡
         self.bubble.hide()
         self.sprite = QLabel()
         self.sprite.setFixedSize(sprites.SIZE, sprites.SIZE)
@@ -100,11 +96,15 @@ class PetWindow(QWidget):
         self.anim_timer.timeout.connect(self._on_anim_tick)
         self.anim_timer.start(FRAME_MS)
 
+        # ---- 音效：WAV 載入需要一點時間，打招呼的喵稍微晚一點播 ----
+        self.sounds = sounds.SoundPlayer(config.DATA_DIR / "sounds", enabled=pet.sound_on)
+
         self._move_to_corner()
         self._on_anim_tick()
         self._run(self._build_index, self._on_index_ready)
         hello = f"{pet.user_name}，" if pet.user_name else ""
         self.say(f"{hello}我來陪你讀書了喵！", "purr")
+        QTimer.singleShot(500, lambda: self.sounds.play("meow"))
 
     # ================= 背景工作 =================
     def _run(self, fn, on_done, *args):
@@ -238,6 +238,7 @@ class PetWindow(QWidget):
         self._after_pomodoro_started()
 
     def _after_pomodoro_started(self):
+        self.sounds.play("ding")
         self._move_to_corner()
         line = fallback_lines.pick_event_line("focus_start", self.rng)
         self.say(line["reply"], line["action"])
@@ -250,6 +251,7 @@ class PetWindow(QWidget):
 
     def _on_focus_done(self):
         """專注時間到：走到畫面中央提醒休息，稍後出一題複習題。"""
+        self.sounds.play("chime")
         self._move_to_center()
         self.save()
         self._say_event("focus_done", "使用者剛完成一段專注，提醒他休息、喝水，可以稱讚他。")
@@ -259,7 +261,7 @@ class PetWindow(QWidget):
     # ================= 聊天 =================
     def open_chat(self):
         if self.chat_dialog is None:
-            self.chat_dialog = ChatDialog()
+            self.chat_dialog = ChatDialog(avatar=sprites.portrait())   # 貓的大頭貼
             self.chat_dialog.message_sent.connect(self._on_user_message)
         self.chat_dialog.show()
         self.chat_dialog.raise_()
@@ -288,6 +290,7 @@ class PetWindow(QWidget):
         if self.chat_dialog is not None:
             self.chat_dialog.add_line("喵伴", result.reply, note)
             self.chat_dialog.set_waiting(False)
+        self.sounds.play("pop")
         self._show_result(result)
         # AI 透過工具啟動了番茄鐘：貓走到角落安靜陪讀
         if self.pet.pomodoro.focusing and not was_focusing:
@@ -329,20 +332,36 @@ class PetWindow(QWidget):
 
     def _on_quiz_answered(self, correct: bool):
         if correct:
+            self.sounds.play("correct")
             self.say("答對了！你好厲害喵～", "purr")
         else:
+            self.sounds.play("wrong")
             self.say("沒關係，再看一次筆記喵。", "idle")
 
     # ================= 選單上的其他功能 =================
     def feed(self):
+        """餵食：先趴下吃碗裡的飼料（喀滋喀滋），吃完再說謝謝、播開心的動作。"""
         self.pet.needs.feed()
         line = fallback_lines.pick_event_line("feed", self.rng)
+        self.say("喀滋喀滋……", "eat")
+        self.sounds.play("crunch")
+        QTimer.singleShot(EAT_SECONDS * 1000, lambda: self._after_eating(line))
+
+    def _after_eating(self, line: dict):
+        self.sounds.play("meow")
         self.say(line["reply"], line["action"])
 
     def pet_head(self):
         self.pet.needs.pet()
         line = fallback_lines.pick_event_line("pet", self.rng)
+        self.sounds.play("purr")
         self.say(line["reply"], line["action"])
+
+    def toggle_sound(self, on: bool):
+        """右鍵選單的「音效」打勾 / 取消，記在存檔裡，下次啟動也一樣。"""
+        self.sounds.enabled = on
+        self.pet.sound_on = on
+        self.save()
 
     def rebuild_index(self):
         self.say("我重新讀一次筆記喵……")
@@ -394,6 +413,7 @@ class PetWindow(QWidget):
         if ok:
             self.pet.user_name = name.strip()[:20]
             if self.pet.user_name:
+                self.sounds.play("meow")
                 self.say(f"{self.pet.user_name}，我記住了喵！", "purr")
 
     def save(self):
@@ -463,6 +483,10 @@ class PetWindow(QWidget):
         menu.addAction("讀書統計", self.show_stats)
         menu.addAction("畫一張本週插圖", self.draw_illustration)
         menu.addAction("設定名字", self.set_name)
+        sound = menu.addAction("音效")
+        sound.setCheckable(True)
+        sound.setChecked(self.sounds.enabled)
+        sound.toggled.connect(self.toggle_sound)
         menu.addSeparator()
         menu.addAction("結束", self.quit)
         menu.exec(event.globalPos())
