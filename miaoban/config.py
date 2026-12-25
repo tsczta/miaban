@@ -36,6 +36,13 @@ WAKE_ABOVE_ENERGY = 60.0              # 睡到精力高於這個值才醒
 HUNGRY_BELOW_FULLNESS = 30.0
 BEG_BELOW_MOOD = 30.0
 
+# ---- 滑鼠互動 ----
+RUB_STROKE_PIXELS = 25                # 游標往同一邊移動超過這麼多才算摸一下
+RUB_STROKES = 4                       # 短時間內來回幾下算摸了一次
+RUB_WINDOW_SECONDS = 1.5
+RUB_COOLDOWN_SECONDS = 6.0            # 摸完多久後才能再摸出反應
+LOOK_FULL_PIXELS = 600                # 游標離貓這麼遠（水平）時，頭轉到最旁邊
+
 # ---- 番茄鐘 ----
 DEFAULT_FOCUS_MINUTES = 25
 DEFAULT_BREAK_MINUTES = 5

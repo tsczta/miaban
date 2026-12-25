@@ -401,6 +401,8 @@ WALK_VIEW = 62          # 走路時轉成接近側面；往左走就用負的
 STRETCH_VIEW = 52
 SLEEP_VIEW = -60        # 從前側方看，看得到臉和身體的長度
 SIT_LOOK = 14           # 坐著時頭轉回來一點，看向使用者
+LOOK_STEPS = 3          # 視線跟著游標：左右各幾格
+LOOK_ANGLE = 36         # 頭最多往左右轉幾度
 TRANSITION_STEPS = 5    # 換姿勢時（例如坐下 → 走路）中間補幾格過渡
 SMOOTH_STEPS = 2        # 同一個動作的兩個關鍵影格之間再補幾格，動畫才順
 HUNGRY_YAW = -20        # 肚子餓時頭轉向飯碗（負的：轉向貓自己的右手邊）
@@ -505,6 +507,9 @@ def build_frames() -> dict:
                         for index, (mesh, view) in enumerate(frames[name])]
     frames = {name: smooth(keys) for name, keys in frames.items()}
     frames.update(transitions)
+    # 看游標：坐著、頭由左轉到右。第幾張由游標位置決定（不是照順序播），正中間那張和待機第一格一樣
+    frames["look"] = [_sit(head_yaw=SIT_LOOK + LOOK_ANGLE * step / LOOK_STEPS)
+                      for step in range(-LOOK_STEPS, LOOK_STEPS + 1)]
     # 最後才加飯碗：碗不會動，不用補中間影格，而且有碗和沒碗的模型頂點數不同，不能互相內插
     for name in list(frames):
         spot = bowl_spot(name)

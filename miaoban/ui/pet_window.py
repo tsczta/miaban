@@ -4,17 +4,18 @@
 - 每秒：呼叫 pet.tick() 更新數值與狀態（不需要 AI）
 - 每 0.1 秒：換下一張影格，走路時順便移動視窗
 - 左鍵點貓：開聊天視窗；右鍵：功能選單；按住拖曳：移動貓
+- 不按鍵在貓身上來回移動：摸貓；待機時貓的頭會跟著游標轉（判斷規則在 mouse.py）
 - 摸頭、餵食、番茄鐘、答題、收到回覆時播放音效（sounds.py 用 numpy 合成）
 """
 import random
 import time
 
 from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtGui import QAction, QGuiApplication
+from PySide6.QtGui import QAction, QCursor, QGuiApplication
 from PySide6.QtWidgets import (QApplication, QInputDialog, QLabel, QMenu, QVBoxLayout,
                                QWidget)
 
-from .. import config, fallback_lines, storage
+from .. import config, fallback_lines, mouse, storage
 from .. import pomodoro as pomo
 from .. import state_machine as sm
 from ..agent import CatAgent, ChatResult
@@ -80,6 +81,11 @@ class PetWindow(QWidget):
         # ---- 拖曳 ----
         self._press_pos = None
         self._dragging = False
+        # ---- 摸貓與看游標 ----
+        self.rub = mouse.RubDetector()
+        self._look = 0                 # 頭目前轉到第幾格（0 是正中間）
+        self.setMouseTracking(True)    # 沒按滑鼠鍵也要收到游標移動
+        self.sprite.setMouseTracking(True)
 
         # ---- 其他視窗與背景工作 ----
         self.chat_dialog = None
@@ -158,6 +164,17 @@ class PetWindow(QWidget):
 
     def _on_anim_tick(self):
         name = self.current_animation()
+        # 待機時看游標。要換別的動作時，頭先轉回正中間再換，畫面才不會跳一下
+        if self._shown == "idle" and not self._transition:
+            target = self._look_target() if name == sm.IDLE else 0
+            if target or self._look:
+                self._look += (target > self._look) - (target < self._look)   # 每格只轉一步
+                look = self.frames["look"]
+                self.sprite.setPixmap(look[len(look) // 2 + self._look])
+                self.frame_index = -1
+                return
+        else:
+            self._look = 0
         # 往左走時用另一組面向左邊的影格
         shown = "walk_left" if name == sm.WALK and self.walk_direction < 0 else name
         if shown != self._shown:
@@ -174,6 +191,13 @@ class PetWindow(QWidget):
         self.sprite.setPixmap(frames[self.frame_index])
         if name == sm.WALK and not self._dragging:
             self._walk_step()
+
+    def _look_target(self) -> int:
+        """游標在貓的哪一邊，頭就轉向哪一邊。拖曳中不看。"""
+        if self._dragging:
+            return 0
+        center = self.sprite.mapToGlobal(self.sprite.rect().center())
+        return mouse.look_step(QCursor.pos().x() - center.x(), glb_cat.LOOK_STEPS)
 
     def _screen_rect(self):
         screen = self.screen() or QGuiApplication.primaryScreen()
@@ -443,14 +467,25 @@ class PetWindow(QWidget):
             self._press_pos = event.globalPosition().toPoint()
             self._window_start = self.pos()
             self._dragging = False
+            self.rub.reset()
 
     def mouseMoveEvent(self, event):
         if self._press_pos is None:
+            # 沒按鍵：游標在貓身上來回移動就是摸貓
+            point = event.globalPosition().toPoint()
+            over_cat = self.sprite.rect().contains(self.sprite.mapFromGlobal(point))
+            if not over_cat:
+                self.rub.reset()
+            elif self.current_animation() != "eat" and self.rub.feed(point.x(), time.monotonic()):
+                self.pet_head()
             return
         delta: QPoint = event.globalPosition().toPoint() - self._press_pos
         # 移動超過幾個像素才算拖曳，否則當作點擊
         if self._dragging or delta.manhattanLength() > 4:
-            self._dragging = True
+            if not self._dragging:          # 剛被拎起來時叫一聲
+                self._dragging = True
+                self.sounds.play("meow")
+                self._say_line("drag")
             self.move(self._window_start + delta)
 
     def mouseReleaseEvent(self, event):
@@ -459,6 +494,9 @@ class PetWindow(QWidget):
                 self.open_chat()
             self._press_pos = None
             self._dragging = False
+
+    def leaveEvent(self, event):
+        self.rub.reset()
 
     def contextMenuEvent(self, event):
         menu = QMenu(self)
